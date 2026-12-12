@@ -1,0 +1,59 @@
+{
+  "candidate": {
+    "report_owner_name": "Your Full Name",
+    "report_recipient": "your_email@gmail.com",
+    "gmail_sender": "your_email@gmail.com",
+    "secondary_gmail": ""
+  },
+  "pipeline": {
+    "default_track": "swe",
+    "apply_mode": "auto",
+    "auto_apply_platforms": ["naukri", "linkedin"],
+    "queue_only_platforms": ["indeed", "instahyre", "cutshort", "foundit", "wellfound"],
+    "max_apply_per_execution": {
+      "naukri": 30,
+      "linkedin": 20,
+      "indeed": 5,
+      "instahyre": 20
+    },
+    "send_email_report": true,
+    "wait_for_internet_seconds": 60,
+    "delay_between_applications_seconds": 5,
+    "chrome_profile": "Default"
+  },
+  "search": {
+    "max_job_age_days": 1,
+    "exclude_remote": false,
+    "work_models": ["On-site", "Hybrid", "Remote"],
+    "target_locations": ["Delhi-NCR", "Gurgaon", "Noida", "Bangalore"],
+    "min_experience_years": 0,
+    "max_experience_years": 3,
+    "minimum_fitness_score": 50,
+    "exclude_senior_titles": true,
+    "conflicting_skills": [
+      "php", "wordpress", "laravel", "codeigniter",
+      "c#", ".net", "dot net", "asp.net", "ruby", "rails",
+      "golang", "flutter", "android", "ios", "swift",
+      "c++", "embedded", "device driver"
+    ],
+    "custom_queries": {
+      "naukri": [],
+      "linkedin": [],
+      "indeed": []
+    },
+    "distribution": {
+      "naukri": 5,
+      "linkedin": 5,
+      "indeed": 5,
+      "instahyre": 5,
+      "cutshort": 5,
+      "foundit": 5,
+      "wellfound": 5
+    }
+  },
+  "gmail_scanner": {
+    "scan_from_tracker": true,
+    "extra_watch_keywords": ["Instahyre", "Naukri", "LinkedIn", "Interview", "Shortlisted"],
+    "max_companies_to_scan": 25
+  }
+}

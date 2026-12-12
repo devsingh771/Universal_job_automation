@@ -1,0 +1,73 @@
+{
+  "name": "Your Full Name",
+  "email": "your_email@gmail.com",
+  "secondary_emails": [],
+  "phone": "+91-9876543210",
+  "linkedin_url": "",
+  "github_url": "",
+  "resume_path": "",
+  "current_city": "Delhi-NCR",
+  "target_locations": ["Delhi-NCR", "Gurgaon", "Noida", "Bangalore", "Hyderabad", "Pune"],
+  "current_role": "Software Engineer",
+  "current_company": "",
+  "total_experience_years": 1.5,
+  "current_ctc_lpa": 4.0,
+  "expected_ctc_lpa": 6.0,
+  "notice_period_days": 30,
+  "fit_score_thresholds": {
+    "strong_fit_auto_target_percent": 70,
+    "minimum_apply_percent": 50
+  },
+  "search_batch_limit": 15,
+  "search_strategy": {
+    "track": "swe",
+    "max_job_age_days": 1,
+    "exclude_remote": false,
+    "work_models": ["On-site", "Hybrid", "Remote"],
+    "distribution": {
+      "naukri": 5,
+      "linkedin": 5,
+      "indeed": 5,
+      "instahyre": 5,
+      "cutshort": 5,
+      "foundit": 5,
+      "wellfound": 5
+    },
+    "auto_apply_platforms": ["naukri", "linkedin"],
+    "queue_only_platforms": ["indeed", "instahyre", "cutshort", "foundit", "wellfound"],
+    "platforms": ["naukri", "linkedin", "indeed", "instahyre", "cutshort", "foundit", "wellfound"],
+    "max_apply_per_execution": {
+      "naukri": 30,
+      "linkedin": 20,
+      "indeed": 5,
+      "instahyre": 20
+    },
+    "target_roles": [
+      "Software Engineer",
+      "Backend Developer",
+      "Full Stack Developer",
+      "Python Developer"
+    ],
+    "keywords": [
+      "Python",
+      "FastAPI",
+      "Django",
+      "React",
+      "JavaScript",
+      "PostgreSQL",
+      "Docker",
+      "REST API"
+    ]
+  },
+  "skills": [
+    "Python",
+    "JavaScript",
+    "TypeScript",
+    "React",
+    "FastAPI",
+    "Django",
+    "PostgreSQL",
+    "Docker",
+    "Git"
+  ]
+}
