@@ -30,7 +30,10 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from scripts.config_loader import (
+    CONTACTS_CSV_PATH,
     ENV_PATH,
+    PLACEHOLDER_EMAILS,
+    PLACEHOLDER_PASSWORDS,
     SESSIONS_DIR,
     TRACKER_PATH,
     load_pipeline_config,
@@ -40,8 +43,9 @@ from scripts.config_loader import (
 load_dotenv(ENV_PATH)
 
 try:
-    from scripts.gmail_client import send_email_api
+    from scripts.gmail_client import TOKEN_FILE, send_email_api
 except ImportError:
+    TOKEN_FILE = BASE_DIR / "token.json"
     send_email_api = None
 
 SEARCH_CACHE_PATH = BASE_DIR / "multi_platform_search.json"
@@ -83,6 +87,7 @@ def generate_status_report(profile: dict, cfg: dict, status_out: str, track: str
     scraped_jobs = run_activity.get("scraped_jobs", [])
     applied_jobs = run_activity.get("applied_jobs", [])
     ready_jobs = run_activity.get("ready_jobs", [])
+    extracted_contacts = run_activity.get("extracted_contacts", [])
 
     total_applied = 0
     total_ready = 0
@@ -113,6 +118,12 @@ def generate_status_report(profile: dict, cfg: dict, status_out: str, track: str
         for j in ready_jobs
     ) or "None pending in this run."
 
+    contact_lines = "\n".join(
+        f"• {c.get('Company')} | {c.get('Contact Name')} ({c.get('Contact Category')}) "
+        f"| Email: {c.get('Email') or '-'} | Phone: {c.get('Phone') or '-'} | Status: {c.get('Outreach Status') or 'Extracted'}"
+        for c in extracted_contacts[:15]
+    ) or "No contacts extracted yet."
+
     text_body = f"""JOB APPLICATION PIPELINE REPORT [{track.upper()} TRACK] — {now_str}
 ================================================================================
 
@@ -123,6 +134,7 @@ Here is your pipeline summary for track: {track.upper()} ({now_str}):
 • Newly Scraped in This Run: {len(scraped_jobs)}
 • Auto-Applied in This Run: {len(applied_jobs)}
 • Queued (Ready to Apply) in This Run: {len(ready_jobs)}
+• Extracted HR/Employee Contacts Tracked: {len(extracted_contacts)}
 • Cumulative Applied: {total_applied} | Cumulative Pending: {total_ready} (External: {total_external})
 
 Profile & Strategy:
@@ -134,6 +146,9 @@ Applied in This Run:
 
 Pending / Queue Links:
 {ready_lines}
+
+Extracted HR & Employee Contacts:
+{contact_lines}
 
 Status Check Output:
 {status_out.strip()}
@@ -154,18 +169,29 @@ Status Check Output:
         for j in ready_jobs
     ) or "<tr><td colspan='4' style='padding:10px;color:#64748b'>No pending queued jobs from this run.</td></tr>"
 
+    contact_rows_html = "".join(
+        f"<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><b>{c.get('Company')}</b></td>"
+        f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'>{c.get('Contact Name')} ({c.get('Contact Category')})</td>"
+        f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'>{c.get('Email') or '-'}</td>"
+        f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'>{c.get('Phone') or '-'}</td>"
+        f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'>{c.get('Outreach Status') or 'Extracted'}</td></tr>"
+        for c in extracted_contacts[:15]
+    ) or "<tr><td colspan='5' style='padding:10px;color:#64748b'>No contacts extracted yet.</td></tr>"
+
     html_body = f"""
     <html>
     <body style="font-family:Arial,sans-serif;color:#1e293b;background:#f8fafc;padding:20px;">
       <div style="max-width:720px;margin:auto;background:#fff;border-radius:8px;padding:24px;border:1px solid #e2e8f0;">
         <h2 style="margin-top:0;color:#0f172a;">Job Application Pipeline Report [{track.upper()}]</h2>
         <p style="color:#475569;">Hi {owner_name}, summary for <strong>{now_str}</strong></p>
-        <p><strong>Scraped:</strong> {len(scraped_jobs)} &bull; <strong>Applied This Run:</strong> {len(applied_jobs)} &bull; <strong>Total Applied:</strong> {total_applied} &bull; <strong>Total Pending:</strong> {total_ready}</p>
+        <p><strong>Scraped:</strong> {len(scraped_jobs)} &bull; <strong>Applied This Run:</strong> {len(applied_jobs)} &bull; <strong>Total Applied:</strong> {total_applied} &bull; <strong>Total Pending:</strong> {total_ready} &bull; <strong>Contacts:</strong> {len(extracted_contacts)}</p>
         <p style="font-size:13px;color:#475569;"><strong>Strategy:</strong> {locs} | {exp} Yrs Exp | Expected {exp_ctc} LPA</p>
         <h3>Applied in This Run</h3>
         <table style="width:100%;border-collapse:collapse;font-size:13px;">{applied_rows_html}</table>
         <h3>Queued / Ready to Apply</h3>
         <table style="width:100%;border-collapse:collapse;font-size:13px;">{ready_rows_html}</table>
+        <h3>HR &amp; Employee Contacts</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">{contact_rows_html}</table>
         <p style="font-size:12px;color:#94a3b8;margin-top:20px;">Generated for {owner_name} ({recipient})</p>
       </div>
     </body>
@@ -176,9 +202,21 @@ Status Check Output:
 
 def send_email_report(cfg: dict, text_body: str, html_body: str, track: str):
     cand = cfg.get("candidate", {})
-    recipient = cand.get("report_recipient")
-    sender = cand.get("gmail_sender") or os.getenv("GMAIL_USER")
-    app_pw = os.getenv("GMAIL_APP_PASSWORD")
+    env_user = (os.getenv("GMAIL_USER") or "").strip()
+    if env_user in PLACEHOLDER_EMAILS:
+        env_user = ""
+
+    recipient = (cand.get("report_recipient") or "").strip()
+    if recipient in PLACEHOLDER_EMAILS:
+        recipient = env_user
+
+    sender = (cand.get("gmail_sender") or "").strip()
+    if sender in PLACEHOLDER_EMAILS:
+        sender = env_user
+
+    app_pw = (os.getenv("GMAIL_APP_PASSWORD") or "").strip()
+    if app_pw in PLACEHOLDER_PASSWORDS:
+        app_pw = ""
 
     if not recipient:
         print("[!] No report_recipient configured in pipeline_config.json or user_profile.json. Skipping email.")
@@ -187,14 +225,14 @@ def send_email_report(cfg: dict, text_body: str, html_body: str, track: str):
     print(f"\n[*] Sending pipeline summary report ({track.upper()}) to {recipient}...")
     subject = f"[{track.upper()}] Job Application Pipeline Report — {datetime.now().strftime('%d %b %Y')}"
 
-    if send_email_api:
+    if send_email_api and TOKEN_FILE.exists():
         try:
-            if send_email_api(to_email=recipient, subject=subject, text_body=text_body, html_body=html_body, from_email=sender):
+            if send_email_api(to_email=recipient, subject=subject, text_body=text_body, html_body=html_body, from_email=sender or None):
                 return True
         except Exception as e:
             print(f"[!] Gmail REST API send failed: {e}")
 
-    if not sender or not app_pw or app_pw.strip() == "your_16_digit_app_password":
+    if not sender or not app_pw:
         print("[!] Gmail credentials missing (.env GMAIL_USER / GMAIL_APP_PASSWORD or token.json). Skipping email dispatch.")
         return False
 
@@ -216,10 +254,18 @@ def send_email_report(cfg: dict, text_body: str, html_body: str, track: str):
         return False
 
 
-def run_pipeline(track: str, mode: str):
+def run_pipeline(
+    track: str,
+    mode: str,
+    extract_contacts: bool | None = None,
+    run_outreach: bool | None = None,
+    outreach_mode: str | None = None,
+):
     profile = load_profile()
     cfg = load_pipeline_config()
     pipe_cfg = cfg.get("pipeline", {})
+    extract_cfg = cfg.get("contact_extraction", {})
+    outreach_cfg = cfg.get("linkedin_outreach", {})
 
     wait_for_internet(int(pipe_cfg.get("wait_for_internet_seconds", 60)))
     py_bin = sys.executable
@@ -259,8 +305,33 @@ def run_pipeline(track: str, mode: str):
             f"2. Apply {plat.title()} ({mode}, {track.upper()})",
         )
 
-    # 3. Check Status & Gmail Outcomes
-    status_out = run_command_logged([py_bin, "scripts/check_gmail.py"], "3. Check Application Status & Inboxes")
+    # 3. Extract HR & Employee Contacts (if enabled)
+    do_extract = extract_cfg.get("enabled", True) if extract_contacts is None else extract_contacts
+    if do_extract:
+        run_command_logged(
+            [py_bin, "scripts/contact_extractor.py", "--source", "both"],
+            "3. Extract HR & Employee Contacts (Emails, Phones, LinkedIn)",
+        )
+
+    # 4. LinkedIn Outreach Automation (if enabled)
+    do_outreach = outreach_cfg.get("enabled", False) if run_outreach is None else run_outreach
+    eff_outreach_mode = outreach_mode or outreach_cfg.get("mode", "review")
+    if do_outreach:
+        if (SESSIONS_DIR / "linkedin_state.json").exists():
+            run_command_logged(
+                [py_bin, "scripts/linkedin_outreach.py", "--mode", eff_outreach_mode, "--action", "all"],
+                f"4. LinkedIn Connection & Message Outreach ({eff_outreach_mode})",
+            )
+        else:
+            print("[i] Skipping LinkedIn outreach: linkedin_state.json not found. Run setup_auth.py --platform linkedin.")
+
+    # 5. Check Status & Gmail Outcomes
+    status_out = run_command_logged([py_bin, "scripts/check_gmail.py"], "5. Check Application Status & Inboxes")
+
+    extracted_contacts = []
+    if CONTACTS_CSV_PATH.exists():
+        with open(CONTACTS_CSV_PATH, "r", encoding="utf-8") as f:
+            extracted_contacts = list(csv.DictReader(f))
 
     applied_this_run = []
     ready_this_run = []
@@ -293,6 +364,7 @@ def run_pipeline(track: str, mode: str):
         "scraped_jobs": scraped_this_run,
         "applied_jobs": applied_this_run,
         "ready_jobs": ready_this_run,
+        "extracted_contacts": extracted_contacts,
     }
 
     # 4. Email Report (if enabled in pipeline_config.json)
@@ -310,6 +382,10 @@ def main():
     parser = argparse.ArgumentParser(description="On-demand dynamic job search, apply, and reporting pipeline.")
     parser.add_argument("--track", choices=["swe", "testing", "all"], default=pipe_cfg.get("default_track", "swe"))
     parser.add_argument("--mode", choices=["auto", "review"], default=pipe_cfg.get("apply_mode", "auto"))
+    parser.add_argument("--extract-contacts", dest="extract_contacts", action="store_true", default=None, help="Enable HR/employee contact extraction")
+    parser.add_argument("--no-extract-contacts", dest="extract_contacts", action="store_false", help="Skip HR/employee contact extraction")
+    parser.add_argument("--linkedin-outreach", action="store_true", default=None, help="Run LinkedIn connection & message outreach stage")
+    parser.add_argument("--outreach-mode", choices=["review", "auto"], default=None, help="Override outreach mode (review/auto)")
     args = parser.parse_args()
 
     print(f"\n{'='*60}")
@@ -317,7 +393,13 @@ def main():
     print(f" Started: {datetime.now().strftime('%d %b %Y, %I:%M %p')}")
     print(f"{'='*60}")
 
-    run_pipeline(track=args.track, mode=args.mode)
+    run_pipeline(
+        track=args.track,
+        mode=args.mode,
+        extract_contacts=args.extract_contacts,
+        run_outreach=args.linkedin_outreach,
+        outreach_mode=args.outreach_mode,
+    )
 
 
 if __name__ == "__main__":

@@ -105,7 +105,7 @@ def _passes_common_filters(title: str, full_text: str, track: str, search_cfg: d
 
     for conflict in search_cfg.get("conflicting_skills", []):
         cs = str(conflict).strip().lower()
-        if cs and re.search(rf"\b{re.escape(cs)}\b", lower_text):
+        if cs and re.search(rf"(?<![a-z0-9]){re.escape(cs)}(?![a-z0-9])", lower_text):
             return False
 
     if search_cfg.get("exclude_senior_titles", True):
@@ -125,8 +125,9 @@ def _passes_common_filters(title: str, full_text: str, track: str, search_cfg: d
         return False
 
     non_target = (
-        r"\b(video creator|video editor|animator|graphic designer|telecaller|"
-        r"bpo|kpo|content writer|seo|digital marketing|civil|highway|site engineer"
+        r"\b(video creator|video editor|video editing|animator|graphic designer|telecaller|"
+        r"bpo|kpo|content writer|seo|digital marketing|advertising|branding|marketing|sales|"
+        r"professor|assistant professor|lecturer|teacher|civil|highway|site engineer"
         + ("" if track in ("testing", "all") else "|manual tester|qa tester")
         + r")\b"
     )
@@ -300,84 +301,132 @@ def search_naukri(p, target_count: int, track: str, profile: dict, search_cfg: d
     page = context.new_page()
 
     custom = search_cfg.get("custom_queries", {}).get("naukri") or []
-    if custom:
-        base_queries = custom
-    else:
-        city_slug = _slugify(_get_primary_city(profile, search_cfg))
-        exp_int = max(0, int(round(float(profile.get("total_experience_years", 1)))))
-        max_age = int(search_cfg.get("max_job_age_days", 1))
-        base_queries = [
-            f"https://www.naukri.com/{_slugify(role)}-jobs-in-{city_slug}?experience={exp_int}&jobAge={max_age}"
-            for role in _get_role_terms(profile, track)
-        ]
+    cities = []
+    for l in (search_cfg.get("target_locations") or profile.get("target_locations") or []):
+        s = str(l).strip()
+        if s and s.lower() != "remote" and s not in cities:
+            cities.append(s)
+    if not cities:
+        cities = [_get_primary_city(profile, search_cfg)]
+    exp_int = max(0, int(round(float(profile.get("total_experience_years", 1)))))
+    cfg_age = max(1, int(search_cfg.get("max_job_age_days", 1)))
+    age_passes = [cfg_age] if cfg_age >= 3 else [cfg_age, 3, 7]
 
     loc_terms = expand_location_terms(search_cfg.get("target_locations") or profile.get("target_locations"))
     allow_remote = not search_cfg.get("exclude_remote", False)
     min_fit = int(search_cfg.get("minimum_fitness_score", 50))
-    max_age = int(search_cfg.get("max_job_age_days", 1))
     seen_in_session = set()
 
-    for b_url in base_queries:
+    for pass_age in age_passes:
         if len(results) >= target_count:
             break
-        try:
-            page.goto(b_url, wait_until="domcontentloaded", timeout=40000)
+        if custom:
+            base_queries = custom
+        else:
+            base_queries = [
+                f"https://www.naukri.com/{_slugify(role)}-jobs-in-{_slugify(city)}?experience={exp_int}&jobAge={pass_age}"
+                for city in cities[:3]
+                for role in _get_role_terms(profile, track)
+            ]
+
+        for b_url in base_queries:
+            if len(results) >= target_count:
+                break
             try:
-                page.wait_for_selector(".srp-jobtuple-wrapper, .cust-job-tuple", timeout=8000)
-            except Exception:
-                pass
-            page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
-            page.wait_for_timeout(1000)
-            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            page.wait_for_timeout(1200)
-
-            for t in page.locator(".srp-jobtuple-wrapper, .cust-job-tuple").all():
-                if len(results) >= target_count:
-                    break
+                page.goto(b_url, wait_until="domcontentloaded", timeout=40000)
                 try:
-                    day_elem = t.locator(".job-post-day").first
-                    day_text = day_elem.inner_text().strip() if day_elem.count() > 0 else ""
-                    if not _is_within_max_age(day_text, max_age):
-                        continue
-
-                    title_elem = t.locator("a.title").first
-                    title = title_elem.inner_text().strip()
-                    direct_url = title_elem.get_attribute("href")
-                    comp = t.locator("a.comp-name").first.inner_text().strip()
-                    exp = t.locator(".exp-wrap").first.inner_text().strip() if t.locator(".exp-wrap").count() > 0 else ""
-                    loc = t.locator(".loc-wrap").first.inner_text().strip() if t.locator(".loc-wrap").count() > 0 else ""
-                    tags = [x.inner_text().strip() for x in t.locator(".tags-gt li").all()]
-
-                    if not direct_url or "job-listings" not in direct_url:
-                        continue
-                    clean_url = direct_url.split("?")[0]
-                    if clean_url in seen_in_session or clean_url in tracked_urls:
-                        continue
-                    if not _matches_location(loc, f"{title} {' '.join(tags)}", loc_terms, allow_remote):
-                        continue
-
-                    fit = calculate_fitness(f"{title} {exp} {' '.join(tags)}", track, profile, search_cfg)
-                    if fit >= min_fit:
-                        seen_in_session.add(clean_url)
-                        results.append({
-                            "platform": "Naukri",
-                            "company": comp,
-                            "role": title,
-                            "url": clean_url,
-                            "location": loc or _get_primary_city(profile, search_cfg),
-                            "exp": exp,
-                            "posted": day_text or f"Within {max_age} day(s)",
-                            "fitness": f"{fit}% Fit",
-                            "tags": tags[:4],
-                        })
+                    page.wait_for_selector(".srp-jobtuple-wrapper, .cust-job-tuple", timeout=8000)
                 except Exception:
-                    continue
-        except Exception as e:
-            print(f"[!] Warning during Naukri search ({b_url}): {e}")
+                    pass
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+                page.wait_for_timeout(1000)
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                page.wait_for_timeout(1200)
+
+                naukri_cards = page.locator(".srp-jobtuple-wrapper").all()
+                if not naukri_cards:
+                    naukri_cards = page.locator(".cust-job-tuple").all()
+                for t in naukri_cards:
+                    if len(results) >= target_count:
+                        break
+                    try:
+                        day_elem = t.locator(".job-post-day").first
+                        day_text = day_elem.inner_text().strip() if day_elem.count() > 0 else ""
+                        if not _is_within_max_age(day_text, pass_age):
+                            continue
+
+                        title_elem = t.locator("a.title").first
+                        title = title_elem.inner_text().strip()
+                        direct_url = title_elem.get_attribute("href")
+                        comp = t.locator("a.comp-name").first.inner_text().strip()
+                        exp = t.locator(".exp-wrap").first.inner_text().strip() if t.locator(".exp-wrap").count() > 0 else ""
+                        loc = t.locator(".loc-wrap").first.inner_text().strip() if t.locator(".loc-wrap").count() > 0 else ""
+                        desc = t.locator(".job-desc").first.inner_text().strip() if t.locator(".job-desc").count() > 0 else ""
+                        tags = [x.inner_text().strip() for x in t.locator(".tags-gt li").all()]
+
+                        if not direct_url or "job-listings" not in direct_url:
+                            continue
+                        clean_url = direct_url.split("?")[0]
+                        if clean_url in seen_in_session or clean_url in tracked_urls:
+                            continue
+                        if not _matches_location(loc, f"{title} {desc} {' '.join(tags)}", loc_terms, allow_remote):
+                            continue
+
+                        fit = calculate_fitness(f"{title} {exp} {desc} {' '.join(tags)}", track, profile, search_cfg)
+                        if fit >= min_fit:
+                            seen_in_session.add(clean_url)
+                            results.append({
+                                "platform": "Naukri",
+                                "company": comp,
+                                "role": title,
+                                "url": clean_url,
+                                "location": loc or _get_primary_city(profile, search_cfg),
+                                "exp": exp,
+                                "posted": day_text or f"Within {pass_age} day(s)",
+                                "fitness": f"{fit}% Fit",
+                                "tags": tags[:4],
+                            })
+                    except Exception:
+                        continue
+            except Exception as e:
+                print(f"[!] Warning during Naukri search ({b_url}): {e}")
+        if custom:
+            break
 
     browser.close()
     print(f"[+] Retrieved {len(results)} qualifying jobs from Naukri.")
     return results
+
+
+def _parse_linkedin_card_lines(card_text: str, default_city: str) -> tuple[str, str, str, str]:
+    lines = []
+    for raw_ln in card_text.splitlines():
+        s = raw_ln.strip()
+        if not s:
+            continue
+        s = re.sub(r"^Selected,\s*", "", s, flags=re.I)
+        s = re.sub(r"\s*\(Verified job\)\s*$", "", s, flags=re.I).strip()
+        if s:
+            lines.append(s)
+    # Remove decorative separators & duplicate title lines
+    cleaned = []
+    for ln in lines:
+        if ln in ("·", "•") or ln.lower().startswith("be an early applicant") or ln.lower().startswith("promoted"):
+            continue
+        if ln.lower().startswith("posted "):
+            continue
+        if cleaned and ln == cleaned[0]:
+            continue
+        cleaned.append(ln)
+
+    title = cleaned[0] if cleaned else "Software Engineer"
+    comp = cleaned[1] if len(cleaned) > 1 else "Company"
+    loc = cleaned[2] if len(cleaned) > 2 else default_city
+    if re.search(r"(\d+\s*(?:hours?|days?|minutes?|weeks?)\s+ago|INR|LPA|\$|actively reviewing)", loc, re.I):
+        loc = default_city
+    posted_m = re.search(r"(\d+\s*\+?\s*(?:minutes?|hours?|days?|weeks?|months?)\s+ago)", card_text, re.I)
+    posted = posted_m.group(1) if posted_m else ""
+    return title, comp, loc, posted
 
 
 def search_linkedin(p, target_count: int, track: str, profile: dict, search_cfg: dict):
@@ -388,78 +437,164 @@ def search_linkedin(p, target_count: int, track: str, profile: dict, search_cfg:
     page = context.new_page()
 
     custom = search_cfg.get("custom_queries", {}).get("linkedin") or []
-    if custom:
-        queries = custom
-    else:
-        city_q = urllib.parse.quote(_get_primary_city(profile, search_cfg))
-        max_age_sec = int(search_cfg.get("max_job_age_days", 1)) * 86400
-        wt_param = "&f_WT=1%2C3" if search_cfg.get("exclude_remote", False) else ""
-        queries = [
-            f"https://www.linkedin.com/jobs/search/?keywords={urllib.parse.quote(role)}&location={city_q}&f_TPR=r{max_age_sec}{wt_param}"
-            for role in _get_role_terms(profile, track)[:3]
-        ]
+    city_primary = _get_primary_city(profile, search_cfg)
+    city_q = urllib.parse.quote(f"{city_primary}, India" if "india" not in city_primary.lower() else city_primary)
+    cfg_age = max(1, int(search_cfg.get("max_job_age_days", 1)))
+    age_passes = [cfg_age] if cfg_age >= 3 else [cfg_age, 3]
+    wt_param = "&f_WT=1%2C3" if search_cfg.get("exclude_remote", False) else ""
 
     loc_terms = expand_location_terms(search_cfg.get("target_locations") or profile.get("target_locations"))
     allow_remote = not search_cfg.get("exclude_remote", False)
     min_fit = int(search_cfg.get("minimum_fitness_score", 50))
-    max_age = int(search_cfg.get("max_job_age_days", 1))
     seen_in_session = set()
 
-    for q_url in queries:
+    for pass_age in age_passes:
         if len(results) >= target_count:
             break
-        try:
-            page.goto(q_url, wait_until="domcontentloaded", timeout=40000)
-            page.wait_for_timeout(1500)
-            page.mouse.wheel(0, 1500)
-            page.wait_for_timeout(1000)
+        max_age_sec = pass_age * 86400
+        queries = custom or [
+            f"https://www.linkedin.com/jobs/search/?keywords={urllib.parse.quote(role)}&location={city_q}&f_TPR=r{max_age_sec}{wt_param}"
+            for role in _get_role_terms(profile, track)[:3]
+        ]
 
-            for a in page.locator("a[href*='/jobs/view/']").all():
-                if len(results) >= target_count:
-                    break
-                try:
-                    href = a.get_attribute("href") or ""
-                    m = re.search(r"(\d{9,})", href)
-                    if not m:
-                        continue
-                    jid = m.group(1)
-                    direct_url = f"https://www.linkedin.com/jobs/search/?currentJobId={jid}"
-                    if direct_url in seen_in_session or direct_url in tracked_urls or f"https://www.linkedin.com/jobs/view/{jid}/" in tracked_urls:
-                        continue
+        for q_url in queries:
+            if len(results) >= target_count:
+                break
+            try:
+                page.goto(q_url, wait_until="domcontentloaded", timeout=40000)
+                page.wait_for_timeout(2500)
+                page.mouse.wheel(0, 1500)
+                page.wait_for_timeout(1200)
 
-                    card = a.locator("xpath=ancestor::li[1]")
-                    text = card.first.inner_text().strip() if card.count() > 0 else a.inner_text().strip()
-                    full_card_text = text.lower()
-                    lines = [l.strip() for l in text.splitlines() if l.strip()]
+                # Support both new LinkedIn AI Search UI (componentkey cards) and legacy (/jobs/view/ links)
+                ck_items = page.evaluate("""() => {
+                    return Array.from(document.querySelectorAll("div[role='button'][componentkey*='job-card']")).map(el => ({
+                        ck: el.getAttribute("componentkey") || "",
+                        text: (el.innerText || "").trim()
+                    }));
+                }""")
+                if ck_items:
+                    clicks_done = 0
+                    for item in ck_items:
+                        if len(results) >= target_count or clicks_done >= target_count * 3:
+                            break
+                        try:
+                            ck = item.get("ck") or ""
+                            m = re.search(r"(\d{9,})", ck)
+                            if not m:
+                                continue
+                            jid = m.group(1)
+                            view_url = f"https://www.linkedin.com/jobs/view/{jid}/"
+                            search_url = f"https://www.linkedin.com/jobs/search/?currentJobId={jid}"
+                            if view_url in seen_in_session or view_url in tracked_urls or search_url in tracked_urls:
+                                continue
 
-                    title = lines[0] if lines else a.inner_text().strip().split("\n")[0].strip()
-                    comp = lines[1] if len(lines) > 1 and lines[1] != title else "Company"
-                    loc = lines[2] if len(lines) > 2 and lines[2] != comp else _get_primary_city(profile, search_cfg)
+                            card_text = item.get("text") or ""
+                            title, comp, loc, posted = _parse_linkedin_card_lines(card_text, city_primary)
 
-                    if not _matches_location(loc, full_card_text, loc_terms, allow_remote):
-                        continue
-                    posted_matches = re.findall(r"\b(\d+\s*\+?\s*(?:days?|weeks?|months?)\s+ago)\b", full_card_text)
-                    if any(not _is_within_max_age(pm, max_age) for pm in posted_matches):
-                        continue
+                            if not _matches_location(loc, card_text, loc_terms, allow_remote):
+                                continue
+                            if posted and not _is_within_max_age(posted, pass_age):
+                                continue
+                            if not _passes_common_filters(title, f"{title} {card_text}", track, search_cfg):
+                                continue
 
-                    fit = calculate_fitness(f"{title} {comp} {full_card_text}", track, profile, search_cfg)
-                    if fit >= min_fit:
-                        seen_in_session.add(direct_url)
-                        results.append({
-                            "platform": "LinkedIn",
-                            "company": comp,
-                            "role": title,
-                            "url": direct_url,
-                            "location": loc,
-                            "exp": "",
-                            "posted": f"Within {max_age} day(s)",
-                            "fitness": f"{fit}% Fit",
-                            "tags": profile.get("skills", [])[:3],
-                        })
-                except Exception:
-                    continue
-        except Exception as e:
-            print(f"[!] Warning during LinkedIn search ({q_url}): {e}")
+                            fit_card = calculate_fitness(f"{title} {comp} {card_text}", track, profile, search_cfg)
+                            jd_text = ""
+                            apply_type = "Easy Apply" if "easy apply" in card_text.lower() else "LinkedIn"
+                            # Only click to inspect full JD when card text alone didn't reach min_fit (or to detect Easy Apply on top matches)
+                            if (fit_card < min_fit or clicks_done < target_count) and clicks_done < target_count * 2:
+                                clicks_done += 1
+                                try:
+                                    page.evaluate(
+                                        """(key) => {
+                                            const el = document.querySelector(`div[componentkey="${key}"]`);
+                                            if (el) el.click();
+                                        }""",
+                                        ck,
+                                    )
+                                    page.wait_for_timeout(600)
+                                    pane = page.evaluate("""() => {
+                                        const ea = document.querySelector("button[aria-label*='Easy Apply'], a[aria-label*='Easy Apply']");
+                                        const jd = document.querySelector("#job-details, .jobs-description__content, .jobs-box__html-content, [class*='job-details']");
+                                        return {
+                                            easy: !!ea,
+                                            jd: jd ? (jd.innerText || "").slice(0, 2500) : ""
+                                        };
+                                    }""")
+                                    jd_text = pane.get("jd", "")
+                                    if pane.get("easy"):
+                                        apply_type = "Easy Apply"
+                                except Exception:
+                                    pass
+
+                            fit = max(fit_card, calculate_fitness(f"{title} {comp} {card_text} {jd_text}", track, profile, search_cfg))
+                            if fit >= min_fit:
+                                seen_in_session.add(view_url)
+                                tags = [sk for sk in profile.get("skills", []) if sk.lower() in f"{title} {jd_text}".lower()][:4]
+                                if apply_type == "Easy Apply" and "Easy Apply" not in tags:
+                                    tags.insert(0, "Easy Apply")
+                                results.append({
+                                    "platform": "LinkedIn",
+                                    "company": comp,
+                                    "role": title,
+                                    "url": view_url,
+                                    "location": loc,
+                                    "exp": "",
+                                    "posted": posted or f"Within {pass_age} day(s)",
+                                    "fitness": f"{fit}% Fit",
+                                    "tags": tags or profile.get("skills", [])[:3],
+                                })
+                        except Exception:
+                            continue
+                else:
+                    for a in page.locator("a[href*='/jobs/view/']").all():
+                        if len(results) >= target_count:
+                            break
+                        try:
+                            href = a.get_attribute("href") or ""
+                            m = re.search(r"(\d{9,})", href)
+                            if not m:
+                                continue
+                            jid = m.group(1)
+                            view_url = f"https://www.linkedin.com/jobs/view/{jid}/"
+                            search_url = f"https://www.linkedin.com/jobs/search/?currentJobId={jid}"
+                            if view_url in seen_in_session or view_url in tracked_urls or search_url in tracked_urls:
+                                continue
+
+                            card = a.locator("xpath=ancestor::li[1]")
+                            text = card.first.inner_text().strip() if card.count() > 0 else a.inner_text().strip()
+                            title, comp, loc, posted = _parse_linkedin_card_lines(text, city_primary)
+                            if card.count() > 0:
+                                comp_el = card.first.locator(".base-search-card__subtitle, .artdeco-entity-lockup__subtitle, a[href*='/company/']").first
+                                if comp_el.count() > 0 and comp_el.inner_text().strip():
+                                    comp = comp_el.inner_text().strip()
+
+                            if not _matches_location(loc, text, loc_terms, allow_remote):
+                                continue
+                            if posted and not _is_within_max_age(posted, pass_age):
+                                continue
+
+                            fit = calculate_fitness(f"{title} {comp} {text}", track, profile, search_cfg)
+                            if fit >= min_fit:
+                                seen_in_session.add(view_url)
+                                results.append({
+                                    "platform": "LinkedIn",
+                                    "company": comp,
+                                    "role": title,
+                                    "url": view_url,
+                                    "location": loc,
+                                    "exp": "",
+                                    "posted": posted or f"Within {pass_age} day(s)",
+                                    "fitness": f"{fit}% Fit",
+                                    "tags": profile.get("skills", [])[:3],
+                                })
+                        except Exception:
+                            continue
+            except Exception as e:
+                print(f"[!] Warning during LinkedIn search ({q_url}): {e}")
+        if custom:
+            break
 
     browser.close()
     print(f"[+] Retrieved {len(results)} qualifying jobs from LinkedIn.")
@@ -470,15 +605,13 @@ def search_indeed(p, target_count: int, track: str, profile: dict, search_cfg: d
     print(f"\n[*] Searching Indeed for top {target_count} openings in track '{track.upper()}'...")
     results = []
     tracked_urls = get_existing_tracker_urls()
-    browser, context = _launch_chrome_context(p, "indeed_state.json", headless=True)
-    page = context.new_page()
 
     custom = search_cfg.get("custom_queries", {}).get("indeed") or []
     if custom:
         queries = custom
     else:
         city_q = urllib.parse.quote(_get_primary_city(profile, search_cfg))
-        fromage = max(1, int(search_cfg.get("max_job_age_days", 1)))
+        fromage = max(3, int(search_cfg.get("max_job_age_days", 1)))
         queries = [
             f"https://in.indeed.com/jobs?q={urllib.parse.quote(role)}&l={city_q}&fromage={fromage}"
             for role in _get_role_terms(profile, track)[:2]
@@ -487,55 +620,67 @@ def search_indeed(p, target_count: int, track: str, profile: dict, search_cfg: d
     min_fit = int(search_cfg.get("minimum_fitness_score", 50))
     seen_in_session = set()
 
-    for q_url in queries:
+    for is_headless in (True, False):
         if len(results) >= target_count:
             break
-        try:
-            page.goto(q_url, wait_until="domcontentloaded", timeout=40000)
-            page.wait_for_timeout(1500)
-            cards = page.locator(".cardOutline, .job_seen_beacon").all()
-            for c in cards:
-                if len(results) >= target_count:
+        browser, context = _launch_chrome_context(p, "indeed_state.json", headless=is_headless)
+        page = context.new_page()
+        cloudflare_blocked = False
+
+        for q_url in queries:
+            if len(results) >= target_count:
+                break
+            try:
+                page.goto(q_url, wait_until="domcontentloaded", timeout=35000)
+                page.wait_for_timeout(2000)
+                if "just a moment" in (page.title() or "").lower() or "additional verification" in page.locator("body").inner_text().lower():
+                    cloudflare_blocked = True
                     break
-                try:
-                    title_elem = c.locator("a.jcs-JobTitle, h2.jobTitle a").first
-                    if title_elem.count() == 0:
-                        continue
-                    title = title_elem.inner_text().strip()
-                    jk = title_elem.get_attribute("data-jk")
-                    if not jk:
-                        m = re.search(r"jk=([a-zA-Z0-9]+)", title_elem.get_attribute("href") or "")
-                        jk = m.group(1) if m else None
-                    if not jk:
-                        continue
-                    direct_url = f"https://in.indeed.com/viewjob?jk={jk}"
-                    if direct_url in seen_in_session or direct_url in tracked_urls:
-                        continue
-                    comp_el = c.locator("[data-testid='company-name'], .companyName").first
-                    comp = comp_el.inner_text().strip() if comp_el.count() > 0 else "Employer"
-                    loc_el = c.locator("[data-testid='text-location'], .companyLocation").first
-                    loc = loc_el.inner_text().strip() if loc_el.count() > 0 else _get_primary_city(profile, search_cfg)
+                for c in page.locator(".cardOutline, .job_seen_beacon").all():
+                    if len(results) >= target_count:
+                        break
+                    try:
+                        title_elem = c.locator("a.jcs-JobTitle, h2.jobTitle a").first
+                        if title_elem.count() == 0:
+                            continue
+                        title = title_elem.inner_text().strip()
+                        jk = title_elem.get_attribute("data-jk")
+                        if not jk:
+                            m = re.search(r"jk=([a-zA-Z0-9]+)", title_elem.get_attribute("href") or "")
+                            jk = m.group(1) if m else None
+                        if not jk:
+                            continue
+                        direct_url = f"https://in.indeed.com/viewjob?jk={jk}"
+                        if direct_url in seen_in_session or direct_url in tracked_urls:
+                            continue
+                        comp_el = c.locator("[data-testid='company-name'], .companyName").first
+                        comp = comp_el.inner_text().strip() if comp_el.count() > 0 else "Employer"
+                        loc_el = c.locator("[data-testid='text-location'], .companyLocation").first
+                        loc = loc_el.inner_text().strip() if loc_el.count() > 0 else _get_primary_city(profile, search_cfg)
 
-                    fit = calculate_fitness(f"{title} {c.inner_text()}", track, profile, search_cfg)
-                    if fit >= min_fit:
-                        seen_in_session.add(direct_url)
-                        results.append({
-                            "platform": "Indeed",
-                            "company": comp,
-                            "role": title,
-                            "url": direct_url,
-                            "location": loc,
-                            "exp": "",
-                            "posted": "Recent",
-                            "fitness": f"{fit}% Fit",
-                            "tags": [loc],
-                        })
-                except Exception:
-                    continue
-        except Exception as e:
-            print(f"[!] Warning during Indeed search ({q_url}): {e}")
+                        fit = calculate_fitness(f"{title} {c.inner_text()}", track, profile, search_cfg)
+                        if fit >= min_fit:
+                            seen_in_session.add(direct_url)
+                            results.append({
+                                "platform": "Indeed",
+                                "company": comp,
+                                "role": title,
+                                "url": direct_url,
+                                "location": loc,
+                                "exp": "",
+                                "posted": "Recent",
+                                "fitness": f"{fit}% Fit",
+                                "tags": [loc],
+                            })
+                    except Exception:
+                        continue
+            except Exception as e:
+                print(f"[!] Warning during Indeed search ({q_url}): {e}")
 
-    browser.close()
+        browser.close()
+        if not cloudflare_blocked:
+            break
+
     print(f"[+] Retrieved {len(results)} qualifying jobs from Indeed.")
     return results
 
@@ -550,48 +695,71 @@ def search_instahyre(p, target_count: int, track: str, profile: dict, search_cfg
     loc_terms = expand_location_terms(search_cfg.get("target_locations") or profile.get("target_locations"))
     allow_remote = not search_cfg.get("exclude_remote", False)
     min_fit = int(search_cfg.get("minimum_fitness_score", 50))
-    years_filter = max(0, int(round(float(profile.get("total_experience_years", 1)))))
-    skill_queries = (profile.get("search_strategy", {}).get("keywords") or profile.get("skills") or ["Python"])[:4]
+    city_slug = _slugify(_get_primary_city(profile, search_cfg))
+
+    skill_slugs = []
+    for sk in (profile.get("search_strategy", {}).get("keywords") or profile.get("skills") or ["python"])[:4]:
+        s = _slugify(sk)
+        if s and s not in skill_slugs:
+            skill_slugs.append(s)
+    if track == "testing":
+        skill_slugs = ["qa", "testing", "selenium"]
+
+    candidate_urls = ["https://www.instahyre.com/candidate/opportunities/?matching=true"] + [
+        f"https://www.instahyre.com/{sk}-jobs-in-{city_slug}/" for sk in skill_slugs[:3]
+    ]
     seen_in_session = set()
 
-    for skill in skill_queries:
+    for u in candidate_urls:
         if len(results) >= target_count:
             break
-        api_url = (
-            f"https://www.instahyre.com/api/v1/job_search?"
-            f"company_size=0&job_type=0&search=true&skills={urllib.parse.quote(skill)}&years={years_filter}&offset=0"
-        )
         try:
-            page.goto(api_url, wait_until="domcontentloaded", timeout=25000)
-            payload = json.loads(page.locator("body").inner_text())
-            for obj in payload.get("objects", []):
+            page.goto(u, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(2000)
+            if "/login" in page.url.lower():
+                continue
+
+            for a in page.locator("a[href*='/job-']").all():
                 if len(results) >= target_count:
                     break
-                direct_url = (obj.get("public_url") or "").strip()
-                if not direct_url or direct_url in seen_in_session or direct_url in tracked_urls:
+                try:
+                    href = a.get_attribute("href") or ""
+                    direct_url = ("https://www.instahyre.com" + href if href.startswith("/") else href).split("?")[0]
+                    if not direct_url or direct_url in seen_in_session or direct_url in tracked_urls:
+                        continue
+
+                    card_text = a.inner_text().strip()
+                    parent = a.locator("xpath=ancestor::div[contains(@class,'employer') or contains(@class,'job')][1]")
+                    full_text = parent.first.inner_text().strip() if parent.count() > 0 else card_text
+                    first_line = card_text.splitlines()[0].strip() if card_text else ""
+                    if " - " in first_line:
+                        comp, title = [x.strip() for x in first_line.split(" - ", 1)]
+                    else:
+                        comp, title = "Instahyre Employer", first_line
+
+                    if not title or len(title) < 3:
+                        continue
+                    if not _matches_location(full_text, full_text, loc_terms, allow_remote):
+                        continue
+
+                    fit = calculate_fitness(f"{title} {full_text}", track, profile, search_cfg)
+                    if fit >= min_fit:
+                        seen_in_session.add(direct_url)
+                        results.append({
+                            "platform": "Instahyre",
+                            "company": comp,
+                            "role": title,
+                            "url": direct_url,
+                            "location": _get_primary_city(profile, search_cfg),
+                            "exp": "",
+                            "posted": "Recent",
+                            "fitness": f"{fit}% Fit",
+                            "tags": profile.get("skills", [])[:3],
+                        })
+                except Exception:
                     continue
-                loc = (obj.get("locations") or "").strip()
-                if not _matches_location(loc, loc, loc_terms, allow_remote):
-                    continue
-                title = (obj.get("title") or obj.get("candidate_title") or "").strip()
-                comp = (obj.get("employer", {}).get("company_name") or "Instahyre Employer").strip()
-                keywords = obj.get("keywords") or []
-                fit = calculate_fitness(f"{title} {' '.join(keywords)}", track, profile, search_cfg)
-                if fit >= min_fit:
-                    seen_in_session.add(direct_url)
-                    results.append({
-                        "platform": "Instahyre",
-                        "company": comp,
-                        "role": title,
-                        "url": direct_url,
-                        "location": loc,
-                        "exp": "",
-                        "posted": "Recent",
-                        "fitness": f"{fit}% Fit",
-                        "tags": keywords[:4],
-                    })
         except Exception as e:
-            print(f"[!] Warning during Instahyre search ({skill}): {e}")
+            print(f"[!] Warning during Instahyre search ({u}): {e}")
 
     browser.close()
     print(f"[+] Retrieved {len(results)} qualifying jobs from Instahyre.")
@@ -615,29 +783,34 @@ def search_foundit(p, target_count: int, track: str, profile: dict, search_cfg: 
         q_url = f"https://www.foundit.in/srp/results?sort=1&limit=20&query={urllib.parse.quote(role)}&locations={city_q}"
         try:
             page.goto(q_url, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(1500)
-            cards = page.locator(".srpResultCardContainer, .card-apply-content").all()
-            for c in cards:
+            page.wait_for_timeout(2000)
+            for c in page.locator(".srpResultCardContainer").all():
                 if len(results) >= target_count:
                     break
                 try:
+                    card_inner = c.locator(".cardContainer[id]").first
+                    jid = card_inner.get_attribute("id") if card_inner.count() > 0 else ""
                     link = c.locator("a[href*='/job/']").first
-                    if link.count() == 0:
-                        continue
-                    direct_url = link.get_attribute("href") or ""
+                    direct_url = link.get_attribute("href") if link.count() > 0 else (f"https://www.foundit.in/job/{jid}" if jid else "")
                     if direct_url.startswith("/"):
                         direct_url = "https://www.foundit.in" + direct_url
                     direct_url = direct_url.split("?")[0]
                     if not direct_url or direct_url in seen_in_session or direct_url in tracked_urls:
                         continue
-                    title = link.inner_text().strip()
+
+                    title_el = c.locator("#jobCardTitle, .jobTitle").first
+                    title = title_el.inner_text().strip() if title_el.count() > 0 else ""
+                    comp_img = c.locator(".companyLogo img[alt]").first
+                    comp = (comp_img.get_attribute("alt") or "").strip() if comp_img.count() > 0 else "Foundit Employer"
                     txt = c.inner_text()
+                    if not title:
+                        continue
                     fit = calculate_fitness(f"{title} {txt}", track, profile, search_cfg)
                     if fit >= min_fit:
                         seen_in_session.add(direct_url)
                         results.append({
                             "platform": "Foundit",
-                            "company": "Foundit Employer",
+                            "company": comp or "Foundit Employer",
                             "role": title,
                             "url": direct_url,
                             "location": _get_primary_city(profile, search_cfg),
@@ -656,6 +829,18 @@ def search_foundit(p, target_count: int, track: str, profile: dict, search_cfg: 
     return results
 
 
+def _collect_cutshort_jobs_from_json(node, out: list):
+    if isinstance(node, dict):
+        if ("headline" in node or "title" in node) and ("publicUrl" in node or "slug" in node or "_id" in node):
+            out.append(node)
+            return
+        for v in node.values():
+            _collect_cutshort_jobs_from_json(v, out)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_cutshort_jobs_from_json(item, out)
+
+
 def search_cutshort_or_wellfound(platform_name: str, p, target_count: int, track: str, profile: dict, search_cfg: dict):
     print(f"\n[*] Searching {platform_name} for top {target_count} openings in track '{track.upper()}'...")
     results = []
@@ -663,55 +848,94 @@ def search_cutshort_or_wellfound(platform_name: str, p, target_count: int, track
     browser, context = _launch_chrome_context(p, None, headless=True)
     page = context.new_page()
 
-    city_slug = _slugify(_get_primary_city(profile, search_cfg))
     min_fit = int(search_cfg.get("minimum_fitness_score", 50))
     seen_in_session = set()
+    loc_terms = expand_location_terms(search_cfg.get("target_locations") or profile.get("target_locations"))
+    allow_remote = not search_cfg.get("exclude_remote", False)
 
     if platform_name == "Cutshort":
-        urls = [f"https://cutshort.io/jobs/startup-jobs-in-{city_slug}"]
-        href_filter = "/job/"
-        domain = "https://cutshort.io"
+        primary_skill = _slugify((profile.get("skills") or ["python"])[0])
+        urls = [f"https://cutshort.io/jobs/{primary_skill}-jobs", "https://cutshort.io/jobs/backend-developer-jobs"]
+        for q_url in urls:
+            if len(results) >= target_count:
+                break
+            try:
+                page.goto(q_url, wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(1500)
+                nd_el = page.locator("#__NEXT_DATA__").first
+                if nd_el.count() > 0:
+                    raw_jobs = []
+                    _collect_cutshort_jobs_from_json(json.loads(nd_el.inner_text()), raw_jobs)
+                    for rj in raw_jobs:
+                        if len(results) >= target_count:
+                            break
+                        slug = rj.get("publicUrl") or rj.get("slug") or rj.get("_id") or ""
+                        if not slug:
+                            continue
+                        direct_url = slug if str(slug).startswith("http") else f"https://cutshort.io/job/{slug}"
+                        if direct_url in seen_in_session or direct_url in tracked_urls:
+                            continue
+                        title = (rj.get("headline") or rj.get("title") or "").strip()
+                        comp_obj = rj.get("companyDetails") or rj.get("company") or {}
+                        comp = comp_obj.get("name", "Cutshort Startup") if isinstance(comp_obj, dict) else str(comp_obj or "Cutshort Startup")
+                        locs = ", ".join(rj.get("locations", [])) if isinstance(rj.get("locations"), list) else str(rj.get("location", ""))
+                        skills = rj.get("skills") or []
+                        if not _matches_location(locs, f"{title} {locs}", loc_terms, allow_remote):
+                            continue
+                        fit = calculate_fitness(f"{title} {' '.join(map(str, skills))}", track, profile, search_cfg)
+                        if fit >= min_fit:
+                            seen_in_session.add(direct_url)
+                            results.append({
+                                "platform": "Cutshort",
+                                "company": comp,
+                                "role": title,
+                                "url": direct_url,
+                                "location": locs or _get_primary_city(profile, search_cfg),
+                                "exp": "",
+                                "posted": "Recent",
+                                "fitness": f"{fit}% Fit",
+                                "tags": [str(s) for s in skills[:4]],
+                            })
+            except Exception as e:
+                print(f"[!] Warning during Cutshort search: {e}")
     else:
-        urls = [f"https://wellfound.com/location/{city_slug}"]
-        href_filter = "/jobs/"
-        domain = "https://wellfound.com"
-
-    for q_url in urls:
-        if len(results) >= target_count:
-            break
-        try:
-            page.goto(q_url, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(1500)
-            for a in page.locator(f"a[href*='{href_filter}']").all():
-                if len(results) >= target_count:
-                    break
-                try:
-                    href = a.get_attribute("href") or ""
-                    direct_url = domain + href if href.startswith("/") else href
-                    direct_url = direct_url.split("?")[0]
-                    if not direct_url or direct_url in seen_in_session or direct_url in tracked_urls:
+        role_slugs = ["software-engineer", "backend-engineer"] if track != "testing" else ["qa-engineer", "sdet"]
+        for r_slug in role_slugs:
+            if len(results) >= target_count:
+                break
+            q_url = f"https://wellfound.com/role/{r_slug}"
+            try:
+                page.goto(q_url, wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(1500)
+                for a in page.locator("a[href*='/jobs/']").all():
+                    if len(results) >= target_count:
+                        break
+                    try:
+                        href = a.get_attribute("href") or ""
+                        direct_url = ("https://wellfound.com" + href if href.startswith("/") else href).split("?")[0]
+                        if not direct_url or direct_url.rstrip("/") == "https://wellfound.com/jobs" or direct_url in seen_in_session or direct_url in tracked_urls:
+                            continue
+                        title = a.inner_text().strip().split("\n")[0]
+                        if len(title) < 4:
+                            continue
+                        fit = calculate_fitness(title, track, profile, search_cfg)
+                        if fit >= min_fit:
+                            seen_in_session.add(direct_url)
+                            results.append({
+                                "platform": "Wellfound",
+                                "company": "Wellfound Startup",
+                                "role": title,
+                                "url": direct_url,
+                                "location": _get_primary_city(profile, search_cfg),
+                                "exp": "",
+                                "posted": "Recent",
+                                "fitness": f"{fit}% Fit",
+                                "tags": [],
+                            })
+                    except Exception:
                         continue
-                    title = a.inner_text().strip().split("\n")[0]
-                    if len(title) < 4:
-                        continue
-                    fit = calculate_fitness(title, track, profile, search_cfg)
-                    if fit >= min_fit:
-                        seen_in_session.add(direct_url)
-                        results.append({
-                            "platform": platform_name,
-                            "company": f"{platform_name} Startup",
-                            "role": title,
-                            "url": direct_url,
-                            "location": _get_primary_city(profile, search_cfg),
-                            "exp": "",
-                            "posted": "Recent",
-                            "fitness": f"{fit}% Fit",
-                            "tags": [],
-                        })
-                except Exception:
-                    continue
-        except Exception as e:
-            print(f"[!] Warning during {platform_name} search: {e}")
+            except Exception as e:
+                print(f"[!] Warning during Wellfound search: {e}")
 
     browser.close()
     print(f"[+] Retrieved {len(results)} qualifying jobs from {platform_name}.")

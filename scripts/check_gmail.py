@@ -25,26 +25,44 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from scripts.config_loader import ENV_PATH, SESSIONS_DIR, TRACKER_PATH, load_pipeline_config
+from scripts.config_loader import (
+    ENV_PATH,
+    PLACEHOLDER_EMAILS,
+    PLACEHOLDER_PASSWORDS,
+    SESSIONS_DIR,
+    TRACKER_PATH,
+    load_pipeline_config,
+)
 
 load_dotenv(ENV_PATH)
 
 
-PLACEHOLDER_VALUES = {"", "your_email@gmail.com", "your_16_digit_app_password"}
+def _pick_first_valid(candidates, placeholders):
+    for val in candidates:
+        cleaned = (val or "").strip()
+        if cleaned and cleaned not in placeholders:
+            return cleaned
+    return ""
 
 
 def get_gmail_accounts(cfg: dict):
     accounts = []
-    user1 = os.getenv("GMAIL_USER") or os.getenv("GMAIL_EMAIL") or cfg["candidate"].get("gmail_sender")
-    pass1 = os.getenv("GMAIL_APP_PASSWORD")
-    if user1 and pass1 and user1.strip() not in PLACEHOLDER_VALUES and pass1.strip() not in PLACEHOLDER_VALUES:
-        accounts.append({"email": user1.strip(), "password": pass1.strip()})
+    user1 = _pick_first_valid(
+        [os.getenv("GMAIL_USER"), os.getenv("GMAIL_EMAIL"), cfg["candidate"].get("gmail_sender")],
+        PLACEHOLDER_EMAILS,
+    )
+    pass1 = _pick_first_valid([os.getenv("GMAIL_APP_PASSWORD")], PLACEHOLDER_PASSWORDS)
+    if user1 and pass1:
+        accounts.append({"email": user1, "password": pass1})
 
-    user2 = os.getenv("GMAIL_USER_2") or cfg["candidate"].get("secondary_gmail")
-    pass2 = os.getenv("GMAIL_APP_PASSWORD_2")
-    if user2 and pass2 and user2.strip() not in PLACEHOLDER_VALUES and pass2.strip() not in PLACEHOLDER_VALUES:
-        if not any(acc["email"] == user2.strip() for acc in accounts):
-            accounts.append({"email": user2.strip(), "password": pass2.strip()})
+    user2 = _pick_first_valid(
+        [os.getenv("GMAIL_USER_2"), cfg["candidate"].get("secondary_gmail")],
+        PLACEHOLDER_EMAILS,
+    )
+    pass2 = _pick_first_valid([os.getenv("GMAIL_APP_PASSWORD_2")], PLACEHOLDER_PASSWORDS)
+    if user2 and pass2:
+        if not any(acc["email"] == user2 for acc in accounts):
+            accounts.append({"email": user2, "password": pass2})
     return accounts
 
 
@@ -127,13 +145,16 @@ def scan_gmail_inboxes(cfg: dict):
         print("[i] No companies or watch keywords to scan yet.")
         return
 
+    accounts = get_gmail_accounts(cfg)
+
     try:
-        from scripts.gmail_client import get_authenticated_email, search_messages_api
+        from scripts.gmail_client import TOKEN_FILE, get_authenticated_email, search_messages_api
     except ImportError:
+        TOKEN_FILE = BASE_DIR / "token.json"
         search_messages_api = None
         get_authenticated_email = lambda: None
 
-    if search_messages_api:
+    if search_messages_api and TOKEN_FILE.exists():
         active_email = get_authenticated_email()
         if active_email:
             print(f"\n[*] Scanning Gmail mailbox ({active_email}) via Google REST API (HTTPS Port 443)...")
@@ -147,10 +168,9 @@ def scan_gmail_inboxes(cfg: dict):
                         print(f"        • From: {m['from']} | Subject: {m['subject']} ({m['date']})")
             if not found_any:
                 print("    [i] No new interview/application outcome emails found in primary mailbox.")
-        else:
-            print("[i] Gmail API not authenticated yet. (Run: python scripts/setup_auth.py --platform gmail)")
+    elif not accounts:
+        print("[i] Gmail not configured yet. Add GMAIL_USER & GMAIL_APP_PASSWORD to .env, or run: python scripts/setup_auth.py --platform gmail")
 
-    accounts = get_gmail_accounts(cfg)
     if not accounts:
         return
 

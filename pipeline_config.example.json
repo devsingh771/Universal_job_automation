@@ -55,5 +55,45 @@
     "scan_from_tracker": true,
     "extra_watch_keywords": ["Instahyre", "Naukri", "LinkedIn", "Interview", "Shortlisted"],
     "max_companies_to_scan": 25
+  },
+  "contact_extraction": {
+    "enabled": true,
+    "max_companies_per_run": 10,
+    "max_hr_per_company": 5,
+    "max_employees_per_company": 5,
+    "crawl_company_website": true,
+    "extract_linkedin_people": true,
+    "extract_linkedin_contact_info": true,
+    "hr_search_keywords": [
+      "HR",
+      "Recruiter",
+      "Talent Acquisition",
+      "People Operations",
+      "Hiring Manager"
+    ],
+    "employee_search_keywords": [
+      "Software Engineer",
+      "Engineering Manager",
+      "Tech Lead",
+      "Developer",
+      "QA"
+    ]
+  },
+  "linkedin_outreach": {
+    "enabled": false,
+    "mode": "review",
+    "target_categories": ["HR", "Hiring Manager", "Employee"],
+    "max_connect_per_run": 10,
+    "max_messages_per_run": 10,
+    "delay_between_actions_seconds": 8,
+    "send_note_with_connect": true,
+    "max_note_chars": 280,
+    "headless": true,
+    "templates": {
+      "hr_connect_note": "Hi {contact_first_name}, I recently applied for the {job_role} role at {company}. With {experience_years} yrs in {top_skills}, I'd love to connect and learn more about the team!",
+      "employee_connect_note": "Hi {contact_first_name}, I came across the {job_role} opening at {company} and noticed your work there. I'm a {candidate_role} ({top_skills}) and would love to connect!",
+      "hr_message_template": "Hi {contact_first_name},\n\nHope you're doing well! I noticed the {job_role} opening at {company} and wanted to reach out directly. I have {experience_years} years of experience working with {skills} and would be excited to contribute to {company}.\n\nCould you let me know if my profile aligns with what your team is looking for? Happy to share my resume.\nJob link: {job_url}\n\nBest regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}",
+      "employee_message_template": "Hi {contact_first_name},\n\nHope you're doing well! I'm interested in the {job_role} role at {company} and saw you're part of the team. I bring {experience_years} years of experience in {skills}.\n\nIf you're open to it, I'd really appreciate any insights on the team or a referral if my background fits.\nJob link: {job_url}\n\nThanks,\n{candidate_name}"
+    }
   }
 }

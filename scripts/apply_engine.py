@@ -299,7 +299,11 @@ def apply_linkedin(page, job_url, company, role, profile, resume_path: Path | No
 
     company_dir = APPLICATIONS_DIR / f"{company.replace(' ', '_')}"
     company_dir.mkdir(parents=True, exist_ok=True)
-    modal = page.locator("div[role='dialog'], .jobs-easy-apply-modal, .artdeco-modal").first
+    modal = page.locator("div[role='dialog'], dialog, .jobs-easy-apply-modal, .artdeco-modal").first
+    try:
+        modal.wait_for(state="visible", timeout=6000)
+    except Exception:
+        pass
     if not modal.is_visible():
         update_tracker(job_id or job_url, status="Expired / Cap Reached")
         return False

@@ -10,17 +10,52 @@ import os
 import sys
 from copy import deepcopy
 from pathlib import Path
+from dotenv import dotenv_values, load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 RESOURCE_DIR = BASE_DIR / "resource"
 SESSIONS_DIR = BASE_DIR / ".sessions"
 APPLICATIONS_DIR = BASE_DIR / "applications"
+OUTREACH_DIR = APPLICATIONS_DIR / "outreach"
 PROFILE_PATH = BASE_DIR / "user_profile.json"
 PROFILE_EXAMPLE_PATH = BASE_DIR / "user_profile.example.json"
 PIPELINE_CONFIG_PATH = BASE_DIR / "pipeline_config.json"
 PIPELINE_CONFIG_EXAMPLE_PATH = BASE_DIR / "pipeline_config.example.json"
 TRACKER_PATH = BASE_DIR / "job_tracker.csv"
+CONTACTS_CSV_PATH = BASE_DIR / "company_contacts.csv"
+CONTACTS_JSON_PATH = BASE_DIR / "company_contacts.json"
 ENV_PATH = BASE_DIR / ".env"
+PARENT_ENV_PATH = BASE_DIR.parent / ".env"
+
+PLACEHOLDER_EMAILS = {"", "your_email@gmail.com"}
+PLACEHOLDER_PASSWORDS = {"", "your_16_digit_app_password"}
+
+
+def _clean_env_val(val: str | None, placeholders: set[str]) -> str:
+    cleaned = (val or "").strip()
+    return "" if cleaned in placeholders else cleaned
+
+
+def load_env_files() -> None:
+    """Load project .env and backfill missing/placeholder Gmail keys from parent .env if present."""
+    if ENV_PATH.exists():
+        load_dotenv(ENV_PATH, override=False)
+
+    if PARENT_ENV_PATH.exists():
+        parent_vals = dotenv_values(PARENT_ENV_PATH)
+        for key, placeholders in (
+            ("GMAIL_USER", PLACEHOLDER_EMAILS),
+            ("GMAIL_APP_PASSWORD", PLACEHOLDER_PASSWORDS),
+            ("GMAIL_USER_2", PLACEHOLDER_EMAILS),
+            ("GMAIL_APP_PASSWORD_2", PLACEHOLDER_PASSWORDS),
+        ):
+            cur = _clean_env_val(os.getenv(key), placeholders)
+            fallback = _clean_env_val(parent_vals.get(key), placeholders)
+            if not cur and fallback:
+                os.environ[key] = fallback
+
+
+load_env_files()
 
 CITY_ALIASES = {
     "delhi-ncr": ["delhi", "new delhi", "ncr", "delhi-ncr", "delhi ncr", "noida", "gurgaon", "gurugram", "faridabad", "ghaziabad"],
@@ -91,6 +126,66 @@ DEFAULT_PIPELINE_CONFIG = {
         "extra_watch_keywords": ["Instahyre", "Naukri", "LinkedIn", "Interview", "Shortlisted"],
         "max_companies_to_scan": 25,
     },
+    "contact_extraction": {
+        "enabled": True,
+        "max_companies_per_run": 10,
+        "max_hr_per_company": 5,
+        "max_employees_per_company": 5,
+        "crawl_company_website": True,
+        "extract_linkedin_people": True,
+        "extract_linkedin_contact_info": True,
+        "hr_search_keywords": [
+            "HR",
+            "Recruiter",
+            "Talent Acquisition",
+            "People Operations",
+            "Hiring Manager",
+        ],
+        "employee_search_keywords": [
+            "Software Engineer",
+            "Engineering Manager",
+            "Tech Lead",
+            "Developer",
+            "QA",
+        ],
+    },
+    "linkedin_outreach": {
+        "enabled": False,
+        "mode": "review",
+        "target_categories": ["HR", "Hiring Manager", "Employee"],
+        "max_connect_per_run": 10,
+        "max_messages_per_run": 10,
+        "delay_between_actions_seconds": 8,
+        "send_note_with_connect": True,
+        "max_note_chars": 280,
+        "headless": True,
+        "templates": {
+            "hr_connect_note": (
+                "Hi {contact_first_name}, I recently applied for the {job_role} role at {company}. "
+                "With {experience_years} yrs in {top_skills}, I'd love to connect and learn more about the team!"
+            ),
+            "employee_connect_note": (
+                "Hi {contact_first_name}, I came across the {job_role} opening at {company} and noticed your work there. "
+                "I'm a {candidate_role} ({top_skills}) and would love to connect!"
+            ),
+            "hr_message_template": (
+                "Hi {contact_first_name},\n\n"
+                "Hope you're doing well! I noticed the {job_role} opening at {company} and wanted to reach out directly. "
+                "I have {experience_years} years of experience working with {skills} and would be excited to contribute to {company}.\n\n"
+                "Could you let me know if my profile aligns with what your team is looking for? Happy to share my resume.\n"
+                "Job link: {job_url}\n\n"
+                "Best regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}"
+            ),
+            "employee_message_template": (
+                "Hi {contact_first_name},\n\n"
+                "Hope you're doing well! I'm interested in the {job_role} role at {company} and saw you're part of the team. "
+                "I bring {experience_years} years of experience in {skills}.\n\n"
+                "If you're open to it, I'd really appreciate any insights on the team or a referral if my background fits.\n"
+                "Job link: {job_url}\n\n"
+                "Thanks,\n{candidate_name}"
+            ),
+        },
+    },
 }
 
 
@@ -138,16 +233,21 @@ def load_pipeline_config() -> dict:
     profile = load_profile(exit_on_missing=False)
     strategy = profile.get("search_strategy", {})
 
+    env_gmail = _clean_env_val(os.getenv("GMAIL_USER"), PLACEHOLDER_EMAILS)
+    env_gmail_2 = _clean_env_val(os.getenv("GMAIL_USER_2"), PLACEHOLDER_EMAILS)
+    profile_email = _clean_env_val(profile.get("email"), PLACEHOLDER_EMAILS)
+
     # Backfill candidate info dynamically from user_profile.json and .env
     if not cfg["candidate"].get("report_owner_name"):
         cfg["candidate"]["report_owner_name"] = profile.get("name", "Candidate")
-    if not cfg["candidate"].get("report_recipient"):
-        cfg["candidate"]["report_recipient"] = profile.get("email") or os.getenv("GMAIL_USER", "")
-    if not cfg["candidate"].get("gmail_sender"):
-        cfg["candidate"]["gmail_sender"] = os.getenv("GMAIL_USER") or profile.get("email", "")
-    if not cfg["candidate"].get("secondary_gmail"):
+    if not _clean_env_val(cfg["candidate"].get("report_recipient"), PLACEHOLDER_EMAILS):
+        cfg["candidate"]["report_recipient"] = profile_email or env_gmail
+    if not _clean_env_val(cfg["candidate"].get("gmail_sender"), PLACEHOLDER_EMAILS):
+        cfg["candidate"]["gmail_sender"] = env_gmail or profile_email
+    if not _clean_env_val(cfg["candidate"].get("secondary_gmail"), PLACEHOLDER_EMAILS):
         sec = profile.get("secondary_emails") or []
-        cfg["candidate"]["secondary_gmail"] = os.getenv("GMAIL_USER_2") or (sec[0] if sec else "")
+        sec_first = _clean_env_val(sec[0], PLACEHOLDER_EMAILS) if sec else ""
+        cfg["candidate"]["secondary_gmail"] = env_gmail_2 or sec_first
 
     # Sync search/pipeline fallbacks from user_profile.json if not explicitly overridden
     if not PIPELINE_CONFIG_PATH.exists() and strategy:

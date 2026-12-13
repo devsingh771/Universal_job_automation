@@ -11,8 +11,10 @@ Anyone can clone this repository, drop their resume into `resource/`, run a sing
 - **Dynamic Configuration (`pipeline_config.json` + `user_profile.json`)**: Every pipeline option—email report recipient/sender, target cities, experience range, tracks, daily caps, conflicting skills, custom queries, and Gmail watch keywords—is dynamically configured.
 - **Multi-Platform Job Search (`multi_search.py`)**: Searches **Naukri, LinkedIn, Indeed, Instahyre, Cutshort, Foundit, and Wellfound**, scores job fitness against your profile skills, and syncs qualifying jobs into `job_tracker.csv`.
 - **Automated & Review-Mode Applying (`apply_engine.py`)**: Fills forms, answers screening questions from `user_profile.json`, auto-attaches your resume from `resource/`, and saves screenshots in `applications/` on **LinkedIn (Easy Apply), Naukri, Indeed, and Instahyre**.
+- **HR & Employee Contact Extraction (`contact_extractor.py`)**: Extracts HR/recruiter contacts, employee profiles, public email addresses, and phone numbers for target companies from job postings, LinkedIn company People pages, and official company websites into `company_contacts.csv` and `company_contacts.json`.
+- **LinkedIn Connection & Message Automation (`linkedin_outreach.py`)**: Connects with extracted HR and employee contacts on LinkedIn with personalized connection notes and sends customizable message templates (in `review` preview mode or `auto` send mode).
 - **Gmail & Portal Outcome Tracking (`check_gmail.py`)**: Checks Instahyre candidate activity/inbox and scans Gmail (via OAuth REST API or IMAP App Password) for replies from companies in your `job_tracker.csv`.
-- **On-Demand Full Pipeline (`morning_pipeline.py`)**: Runs Search → Apply → Status Check → HTML & Text Email Report immediately when invoked (no cron/Task Scheduler required).
+- **On-Demand Full Pipeline (`morning_pipeline.py`)**: Runs Search → Apply → Contact Extraction → Optional LinkedIn Outreach → Status Check → HTML & Text Email Report immediately when invoked (no cron/Task Scheduler required).
 - **One-Click Chrome Tab Opener (`open_job.py`)**: Opens queued or external-ATS jobs directly in your Chrome profile.
 
 ---
@@ -28,6 +30,8 @@ Job_apply_automation_portable/
 │   ├── setup_auth.py             # Interactive browser login for LinkedIn, Naukri, Instahyre, Indeed & Gmail
 │   ├── multi_search.py           # Profile-driven search across 7 portals + job_tracker.csv sync
 │   ├── apply_engine.py           # Auto / review-mode apply engine + resume file attachment
+│   ├── contact_extractor.py      # Extracts HR & employee contacts, emails, and phones for target companies
+│   ├── linkedin_outreach.py      # LinkedIn connection requests & message template automation
 │   ├── morning_pipeline.py       # On-demand end-to-end pipeline + email summary report
 │   ├── check_gmail.py            # Instahyre portal & Gmail outcome scanner + pending queue
 │   ├── gmail_client.py           # Gmail REST API (OAuth2 over HTTPS) helper
@@ -35,10 +39,11 @@ Job_apply_automation_portable/
 │   └── scrape_naukri.py          # Standalone Naukri job scraper
 ├── .agents/skills/job-skill/     # Optional AI agent skill definition (SKILL.md)
 ├── .sessions/                    # Local browser cookies (created on login, gitignored)
-├── applications/                 # Application preview/submitted screenshots (gitignored)
+├── applications/                 # Application & outreach screenshots (gitignored)
 ├── pipeline_config.example.json  # Template for all dynamic pipeline & search settings
 ├── user_profile.example.json     # Template for candidate profile & skills
 ├── job_tracker.example.csv       # Template for job application CSV tracker
+├── company_contacts.example.csv  # Template for extracted HR/employee contacts & outreach status
 ├── .env.example                  # Template for Gmail App Password & optional LLM keys
 └── requirements.txt              # Python dependencies
 ```
@@ -188,6 +193,15 @@ Edit `pipeline_config.json` anytime to control every aspect of the pipeline with
 | `search` | `distribution` | Max jobs fetched per platform per run |
 | `gmail_scanner` | `scan_from_tracker` | `true` to scan Gmail for company names in `job_tracker.csv` |
 | `gmail_scanner` | `extra_watch_keywords` | Additional subject keywords to scan (e.g. `["Interview", "Shortlisted"]`) |
+| `contact_extraction` | `enabled` | Enable HR & employee contact extraction during pipeline runs |
+| `contact_extraction` | `max_companies_per_run` | Max target companies processed per run |
+| `contact_extraction` | `crawl_company_website` | Crawl company website contact/careers/about pages for emails & phones |
+| `contact_extraction` | `extract_linkedin_people` | Extract HR & employee profiles from LinkedIn company People pages |
+| `linkedin_outreach` | `enabled` | Enable automated LinkedIn outreach in `morning_pipeline.py` (default `false`) |
+| `linkedin_outreach` | `mode` | `"review"` (preview screenshots only) or `"auto"` (send invites/messages) |
+| `linkedin_outreach` | `max_connect_per_run` | Max LinkedIn connection invitations per run |
+| `linkedin_outreach` | `max_messages_per_run` | Max LinkedIn direct messages per run |
+| `linkedin_outreach` | `templates` | Message & connection note templates (`hr_connect_note`, `employee_connect_note`, `hr_message_template`, `employee_message_template`) |
 
 ---
 
@@ -243,6 +257,28 @@ python scripts/open_job.py --all --profile "Default"
 python scripts/check_gmail.py
 ```
 
+**E. Extract HR & Employee Contacts (`contact_extractor.py`):**
+```bash
+# Extract HR contacts, employee profiles, emails & phones for companies in search/tracker
+python scripts/contact_extractor.py --source both
+
+# Target a specific company or Job ID
+python scripts/contact_extractor.py --company "Acme Corp"
+python scripts/contact_extractor.py --job-id LIN-123456-1
+```
+
+**F. LinkedIn Connection & Message Outreach (`linkedin_outreach.py`):**
+```bash
+# Review mode (saves screenshots in applications/outreach/ without sending)
+python scripts/linkedin_outreach.py --mode review --action all
+
+# Auto mode: send connection requests with personalized notes to HR contacts
+python scripts/linkedin_outreach.py --mode auto --action connect --category hr --limit 5
+
+# Auto mode: send follow-up message template to 1st-degree connections
+python scripts/linkedin_outreach.py --mode auto --action message --company "Acme Corp"
+```
+
 ### Optional: Use as an AI Agent Skill
 If your AI coding assistant supports `.agents/skills/job-skill/SKILL.md`, you can run `/job-skill setup`, `/job-skill search`, `/job-skill apply`, `/job-skill status`, or `/job-skill pipeline`.
 
@@ -272,6 +308,6 @@ If your AI coding assistant supports `.agents/skills/job-skill/SKILL.md`, you ca
 
 All sensitive files and personal artifacts are excluded in `.gitignore`, so cloning/pushing never leaks your data:
 - `resource/*.pdf`, `resource/*.docx`, `resource/*.doc`, `resource/*.txt`
-- `user_profile.json`, `pipeline_config.json`, `job_tracker.csv`
+- `user_profile.json`, `pipeline_config.json`, `job_tracker.csv`, `company_contacts.csv`, `company_contacts.json`
 - `.env`, `credentials.json`, `token.json`
 - `.sessions/`, `applications/`, `multi_platform_search.json`, `scraped_naukri_jobs.json`, `.venv/`

@@ -24,6 +24,8 @@ token.json
 user_profile.json
 pipeline_config.json
 job_tracker.csv
+company_contacts.csv
+company_contacts.json
 applications/
 resource/*.pdf
 resource/*.docx
