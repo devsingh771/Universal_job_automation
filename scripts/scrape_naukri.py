@@ -71,11 +71,15 @@ def scrape_naukri(headless=False, max_jobs=10):
                 direct_url = title_elem.get_attribute("href")
                 comp_elem = c.locator("a.comp-name, .companyInfo a").first
                 company = comp_elem.inner_text().strip() if comp_elem.count() > 0 else "Naukri Employer"
+                loc_elem = c.locator(".loc-wrap, .locWdth").first
+                loc = loc_elem.inner_text().strip() if loc_elem.count() > 0 else ""
                 desc_elem = c.locator(".job-desc, .job-description").first
                 desc = desc_elem.inner_text().strip() if desc_elem.count() > 0 else ""
                 tags = [t.inner_text().strip() for t in c.locator(".tags-gt li, .tag-li").all()]
 
-                fitness = calculate_fitness(f"{title} {desc} {' '.join(tags)}", track, profile, search_cfg)
+                fitness = calculate_fitness(f"{title} {loc} {desc} {' '.join(tags)}", track, profile, search_cfg)
+                if fitness <= 0:
+                    continue
                 if direct_url and "job-listings" in direct_url:
                     scraped_jobs.append({
                         "Company": company,

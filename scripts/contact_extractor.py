@@ -15,6 +15,7 @@ import argparse
 import csv
 import json
 import re
+import socket
 import sys
 import time
 import urllib.parse
@@ -40,6 +41,7 @@ from scripts.config_loader import (
     TRACKER_PATH,
     load_pipeline_config,
 )
+from scripts.target_companies import load_target_companies, match_target_company
 
 SEARCH_CACHE_PATH = BASE_DIR / "multi_platform_search.json"
 
@@ -367,29 +369,72 @@ def match_email_to_person(person_name: str, emails: list[str]) -> str:
     return ""
 
 
+_CLEARBIT_SUFFIX_RE = re.compile(
+    r"\b(inc\.?|incorporated|pvt\.?|private|ltd\.?|limited|llc|llp|corp\.?|corporation|"
+    r"co\.?|company|technologies|technology|solutions|solution|services|service|india|group)\b",
+    re.I,
+)
+
+
+def _domain_resolves(domain: str) -> bool:
+    if not domain:
+        return False
+    try:
+        socket.getaddrinfo(domain, None)
+        return True
+    except OSError:
+        return False
+
+
 def discover_company_website_via_search(company_name: str) -> str:
     """Best-effort discovery of a company's official website via Clearbit suggest + DDG HTML."""
     if not company_name or is_generic_company_name(company_name):
         return ""
 
-    norm_target = re.sub(r"[^a-z0-9]", "", company_name.lower())
-    try:
-        cb = requests.get(
-            "https://autocomplete.clearbit.com/v1/companies/suggest",
-            params={"query": company_name},
-            headers=HTTP_HEADERS,
-            timeout=8,
-        )
-        if cb.status_code == 200:
-            items = cb.json() or []
-            for item in items:
-                dom = normalize_domain(item.get("domain") or "")
-                item_name = re.sub(r"[^a-z0-9]", "", (item.get("name") or "").lower())
-                if dom and not is_aggregator_domain(dom) and item_name:
-                    if item_name == norm_target or item_name.startswith(norm_target) or norm_target in item_name:
-                        return f"https://www.{dom}"
-    except Exception:
-        pass
+    norm_raw = re.sub(r"[^a-z0-9]", "", company_name.lower())
+    norm_base = re.sub(r"[^a-z0-9]", "", _CLEARBIT_SUFFIX_RE.sub(" ", company_name).lower()) or norm_raw
+
+    for attempt in range(2):
+        try:
+            cb = requests.get(
+                "https://autocomplete.clearbit.com/v1/companies/suggest",
+                params={"query": company_name},
+                headers=HTTP_HEADERS,
+                timeout=10,
+            )
+            if cb.status_code == 200:
+                items = cb.json() or []
+                scored: list[tuple[int, str]] = []
+                for item in items:
+                    dom = normalize_domain(item.get("domain") or "")
+                    raw_item_name = (item.get("name") or "").strip()
+                    if not dom or is_aggregator_domain(dom) or not raw_item_name:
+                        continue
+                    item_raw = re.sub(r"[^a-z0-9]", "", raw_item_name.lower())
+                    item_base = re.sub(
+                        r"[^a-z0-9]", "", _CLEARBIT_SUFFIX_RE.sub(" ", raw_item_name).lower()
+                    ) or item_raw
+
+                    score = None
+                    if item_raw == norm_raw or item_base == norm_base:
+                        score = 0
+                    elif item_base.startswith(norm_base) or norm_base.startswith(item_base):
+                        score = 1
+                    elif item_raw.startswith(norm_raw) or norm_raw in item_raw:
+                        score = 2
+
+                    if score is not None:
+                        scored.append((score, dom))
+
+                scored.sort(key=lambda pair: pair[0])
+                for _, dom in scored:
+                    if _domain_resolves(dom):
+                        return f"https://www.{dom}" if not dom.startswith("www.") else f"https://{dom}"
+            break
+        except Exception:
+            if attempt == 0:
+                time.sleep(1)
+            continue
 
     try:
         query = urllib.parse.quote(f"{company_name} official website")
@@ -652,6 +697,11 @@ def inspect_job_posting_page(page, job_url: str, platform: str) -> dict:
     return info
 
 
+def _is_linkedin_login_wall(url: str) -> bool:
+    low = (url or "").lower()
+    return any(p in low for p in ["/login", "/uas/login", "/authwall", "/checkpoint"])
+
+
 def _find_linkedin_company_url(page, company_name: str) -> str:
     if not company_name or is_generic_company_name(company_name):
         return ""
@@ -659,6 +709,8 @@ def _find_linkedin_company_url(page, company_name: str) -> str:
     try:
         page.goto(search_url, wait_until="domcontentloaded", timeout=35000)
         page.wait_for_timeout(2000)
+        if _is_linkedin_login_wall(page.url):
+            return ""
         for a in page.locator("a[href*='/company/']").all():
             li_url = _clean_linkedin_company_url(a.get_attribute("href") or "")
             if li_url:
@@ -676,7 +728,7 @@ def _extract_company_website_from_linkedin_about(page, company_linkedin_url: str
         try:
             page.goto(target, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(1500)
-            if any(p in page.url.lower() for p in ["/login", "/authwall", "/checkpoint"]):
+            if _is_linkedin_login_wall(page.url):
                 continue
             for a in page.locator(
                 "a[data-tracking-control-name*='website'], "
@@ -878,6 +930,8 @@ def load_target_jobs(source: str = "both", target_company: str | None = None, ta
                         "url": url,
                         "platform": item.get("platform", ""),
                         "job_id": "",
+                        "is_target_company": bool(item.get("is_target_company", False)),
+                        "target_company_match": item.get("target_company_match", ""),
                     })
         except Exception:
             pass
@@ -905,18 +959,25 @@ def load_target_jobs(source: str = "both", target_company: str | None = None, ta
     if target_job_id:
         return [j for j in jobs if j.get("job_id") == target_job_id or target_job_id in (j.get("url") or "")]
 
-    # Deduplicate by company (keeping first/most recent job per company up to max_companies)
-    deduped = []
+    # Deduplicate by company, prioritizing target delhi_ncr_qa_companies.md matches
+    target_entries = load_target_companies()
+    priority_deduped = []
+    other_deduped = []
     seen_companies = set()
     for j in jobs:
         comp_l = (j.get("company") or "").strip().lower()
         comp_key = j.get("url") if is_generic_company_name(comp_l) else comp_l
-        if comp_key and comp_key not in seen_companies:
-            seen_companies.add(comp_key)
-            deduped.append(j)
-        if len(deduped) >= max_companies:
-            break
-    return deduped
+        if not comp_key or comp_key in seen_companies:
+            continue
+        seen_companies.add(comp_key)
+        is_target = bool(j.get("is_target_company")) or bool(match_target_company(j.get("company", ""), target_entries))
+        if is_target:
+            priority_deduped.append(j)
+        else:
+            other_deduped.append(j)
+
+    limit = max(max_companies, len(priority_deduped))
+    return (priority_deduped + other_deduped)[:limit]
 
 
 def load_existing_contacts() -> list[dict]:
@@ -1035,8 +1096,16 @@ def extract_contacts(
                 user_agent=HTTP_HEADERS["User-Agent"],
                 viewport={"width": 1280, "height": 800},
             )
+            context.add_init_script("""
+                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+                window.chrome = { runtime: {} };
+                Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+                Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+            """)
             li_page = context.new_page()
 
+            total_added = 0
+            total_updated = 0
             for idx, target in enumerate(targets, 1):
                 records_for_co = _process_single_target(
                     target=target,
@@ -1047,11 +1116,17 @@ def extract_contacts(
                     idx=idx,
                     total=len(targets),
                 )
-                new_records.extend(records_for_co)
+                if records_for_co:
+                    a_cnt, u_cnt = save_contacts(records_for_co)
+                    total_added += a_cnt
+                    total_updated += u_cnt
+                    new_records.extend(records_for_co)
                 time.sleep(1.5)
 
             browser.close()
     else:
+        total_added = 0
+        total_updated = 0
         for idx, target in enumerate(targets, 1):
             records_for_co = _process_single_target(
                 target=target,
@@ -1062,10 +1137,15 @@ def extract_contacts(
                 idx=idx,
                 total=len(targets),
             )
-            new_records.extend(records_for_co)
+            if records_for_co:
+                a_cnt, u_cnt = save_contacts(records_for_co)
+                total_added += a_cnt
+                total_updated += u_cnt
+                new_records.extend(records_for_co)
 
-    added, updated = save_contacts(new_records)
-    print(f"\n[+] Contact extraction complete: {added} new contact(s) added, {updated} updated.")
+    if not new_records:
+        total_added, total_updated = save_contacts([])
+    print(f"\n[+] Contact extraction complete: {total_added} new contact(s) added, {total_updated} updated.")
     print(f"    Saved CSV  : {CONTACTS_CSV_PATH}")
     print(f"    Saved JSON : {CONTACTS_JSON_PATH}")
     return new_records
@@ -1138,13 +1218,21 @@ def _process_single_target(
     company_linkedin_url = posting_info.get("company_linkedin_url", "")
     if page and li_authenticated and not company_linkedin_url:
         company_linkedin_url = _find_linkedin_company_url(page, company)
+        if _is_linkedin_login_wall(getattr(page, "url", "")):
+            li_authenticated = False
+            print("    [i] LinkedIn session expired (redirected to login). Re-run: python scripts/setup_auth.py --platform linkedin")
 
     company_website = posting_info.get("company_website", "")
-    if page and company_linkedin_url and not company_website:
+    if page and li_authenticated and company_linkedin_url and not company_website:
         company_website = _extract_company_website_from_linkedin_about(page, company_linkedin_url)
 
     if not company_website and extract_cfg.get("crawl_company_website", True):
         company_website = discover_company_website_via_search(company)
+
+    if company_website:
+        print(f"    [*] Website target: {company_website}")
+    elif extract_cfg.get("crawl_company_website", True):
+        print(f"    [i] No official website found for {company} (Clearbit/DDG returned no reachable site).")
 
     site_contacts = {"domain": "", "emails": [], "phones": [], "email_sources": {}, "phone_sources": {}}
     if company_website and extract_cfg.get("crawl_company_website", True):

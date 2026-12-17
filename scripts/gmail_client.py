@@ -5,7 +5,10 @@ Communicates directly with Google's HTTPS endpoints (https://gmail.googleapis.co
 """
 
 import base64
+import mimetypes
 import sys
+from email.encoders import encode_base64
+from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -100,8 +103,15 @@ def get_authenticated_email():
     return None
 
 
-def send_email_api(to_email: str, subject: str, text_body: str, html_body: str = None, from_email: str = None) -> bool:
-    """Sends an email using Gmail REST API over HTTPS (Port 443)."""
+def send_email_api(
+    to_email: str,
+    subject: str,
+    text_body: str,
+    html_body: str = None,
+    from_email: str = None,
+    attachments: list[Path] | None = None,
+) -> bool:
+    """Sends an email using Gmail REST API over HTTPS (Port 443), with optional file attachments."""
     try:
         service = get_gmail_service(interactive=False)
         if not service:
@@ -110,15 +120,30 @@ def send_email_api(to_email: str, subject: str, text_body: str, html_body: str =
 
         sender = from_email or get_authenticated_email()
 
-        msg = MIMEMultipart("alternative")
+        valid_attachments = [Path(p) for p in (attachments or []) if p and Path(p).is_file()]
+        alt_part = MIMEMultipart("alternative")
+        alt_part.attach(MIMEText(text_body, "plain", "utf-8"))
+        if html_body:
+            alt_part.attach(MIMEText(html_body, "html", "utf-8"))
+
+        if valid_attachments:
+            msg = MIMEMultipart("mixed")
+            msg.attach(alt_part)
+            for file_path in valid_attachments:
+                ctype, _ = mimetypes.guess_type(str(file_path))
+                maintype, subtype = (ctype.split("/", 1) if ctype and "/" in ctype else ("application", "octet-stream"))
+                part = MIMEBase(maintype, subtype)
+                part.set_payload(file_path.read_bytes())
+                encode_base64(part)
+                part.add_header("Content-Disposition", "attachment", filename=file_path.name)
+                msg.attach(part)
+        else:
+            msg = alt_part
+
         msg["To"] = to_email
         msg["Subject"] = subject
         if sender:
             msg["From"] = f"Job-Skill Assistant <{sender}>"
-
-        msg.attach(MIMEText(text_body, "plain"))
-        if html_body:
-            msg.attach(MIMEText(html_body, "html"))
 
         raw_message = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
         send_payload = {"raw": raw_message}

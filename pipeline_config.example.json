@@ -1,6 +1,6 @@
 {
   "candidate": {
-    "report_owner_name": "Your Full Name",
+    "report_owner_name": "Deepanshu Singh",
     "report_recipient": "your_email@gmail.com",
     "gmail_sender": "your_email@gmail.com",
     "secondary_gmail": ""
@@ -94,6 +94,22 @@
       "employee_connect_note": "Hi {contact_first_name}, I came across the {job_role} opening at {company} and noticed your work there. I'm a {candidate_role} ({top_skills}) and would love to connect!",
       "hr_message_template": "Hi {contact_first_name},\n\nHope you're doing well! I noticed the {job_role} opening at {company} and wanted to reach out directly. I have {experience_years} years of experience working with {skills} and would be excited to contribute to {company}.\n\nCould you let me know if my profile aligns with what your team is looking for? Happy to share my resume.\nJob link: {job_url}\n\nBest regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}",
       "employee_message_template": "Hi {contact_first_name},\n\nHope you're doing well! I'm interested in the {job_role} role at {company} and saw you're part of the team. I bring {experience_years} years of experience in {skills}.\n\nIf you're open to it, I'd really appreciate any insights on the team or a referral if my background fits.\nJob link: {job_url}\n\nThanks,\n{candidate_name}"
+    }
+  },
+  "email_outreach": {
+    "enabled": false,
+    "mode": "review",
+    "target_categories": ["HR", "Hiring Manager", "Employee", "Company Contact"],
+    "max_emails_per_run": 10,
+    "delay_between_emails_seconds": 4,
+    "attach_resume": true,
+    "templates": {
+      "hr_email_subject": "Application for {job_role} at {company} — {candidate_name}",
+      "hr_email_body": "Hi {contact_first_name},\n\nHope you're doing well! I noticed the {job_role} opening at {company} and wanted to reach out directly.\n\nI have {experience_years} years of experience working with {skills} and have attached my resume for your review.\nJob link: {job_url}\n\nI would be grateful for an opportunity to connect or discuss how I can contribute to {company}.\n\nBest regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}",
+      "employee_email_subject": "Quick inquiry / referral for {job_role} at {company}",
+      "employee_email_body": "Hi {contact_first_name},\n\nHope you're doing well! I came across the {job_role} opening at {company} and noticed you are part of the team.\n\nI bring {experience_years} years of experience in {skills} and have attached my resume. If my background aligns, I would truly appreciate any team insights or a referral.\nJob link: {job_url}\n\nThanks,\n{candidate_name}\n{candidate_phone} | {candidate_email}",
+      "company_email_subject": "Application for {job_role} at {company} — {candidate_name}",
+      "company_email_body": "Hello {company} Hiring Team,\n\nI am writing to express my interest in the {job_role} position at {company}.\n\nI have {experience_years} years of experience in {skills} and have attached my resume for your consideration.\nJob link: {job_url}\n\nBest regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}"
     }
   }
 }

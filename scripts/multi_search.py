@@ -33,8 +33,14 @@ from scripts.config_loader import (
     load_pipeline_config,
     load_profile,
 )
+from scripts.target_companies import load_target_companies, match_target_company
 
-REMOTE_TERMS = ("remote", "work from home", "wfh")
+REMOTE_TERMS = ("remote", "work from home", "work-from-home", "wfh", "telecommute")
+REMOTE_PATTERN = re.compile(r"\b(remote|work[\s\-]+from[\s\-]+home|wfh|telecommute)\b", re.I)
+
+
+def _contains_remote_term(text: str) -> bool:
+    return bool(REMOTE_PATTERN.search(text or ""))
 
 
 def get_existing_tracker_urls():
@@ -91,7 +97,7 @@ def _exceeds_max_experience(text: str, max_exp: float) -> bool:
     for min_s, max_s in exp_matches:
         try:
             min_y = int(min_s)
-            if min_y > max_exp + 1:
+            if min_y > max_exp:
                 return True
         except ValueError:
             pass
@@ -100,7 +106,7 @@ def _exceeds_max_experience(text: str, max_exp: float) -> bool:
 
 def _passes_common_filters(title: str, full_text: str, track: str, search_cfg: dict) -> bool:
     lower_text = full_text.lower()
-    if search_cfg.get("exclude_remote", False) and any(r in lower_text for r in REMOTE_TERMS):
+    if search_cfg.get("exclude_remote", False) and _contains_remote_term(lower_text):
         return False
 
     for conflict in search_cfg.get("conflicting_skills", []):
@@ -135,7 +141,7 @@ def _passes_common_filters(title: str, full_text: str, track: str, search_cfg: d
         return False
 
     max_exp = float(search_cfg.get("max_experience_years", 3))
-    if not any(w in lower_text for w in ["intern", "internship", "trainee", "fresher"]):
+    if not re.search(r"\b(intern|internship|trainee|fresher)\b", title or "", re.I):
         if _exceeds_max_experience(lower_text, max_exp):
             return False
 
@@ -143,10 +149,12 @@ def _passes_common_filters(title: str, full_text: str, track: str, search_cfg: d
 
 
 def _matches_location(loc_text: str, card_text: str, loc_terms: list, allow_remote: bool) -> bool:
+    combined = f"{loc_text} {card_text}".lower()
+    if not allow_remote and _contains_remote_term(loc_text):
+        return False
     if not loc_terms:
         return True
-    combined = f"{loc_text} {card_text}".lower()
-    if allow_remote and "remote" in combined:
+    if allow_remote and _contains_remote_term(combined):
         return True
     return any(term in combined for term in loc_terms)
 
@@ -219,6 +227,14 @@ def sync_to_tracker(jobs: list) -> int:
         platform_code = j.get("platform", "JOB")[:3].upper()
         job_id = f"{platform_code}-{int(time.time())}-{len(new_rows)+1}"
 
+        notes_parts = []
+        if j.get("tags"):
+            notes_parts.append(f"Tags: {', '.join(j.get('tags', []))}")
+        else:
+            notes_parts.append("Tags: ")
+        if j.get("is_target_company"):
+            notes_parts.append(f"[Target NCR QA: {j.get('target_company_match') or j.get('company', '')}]")
+
         row_raw = {
             "Job ID": job_id,
             "Platform": j.get("platform", "Job"),
@@ -232,7 +248,7 @@ def sync_to_tracker(jobs: list) -> int:
             "Date Applied": "",
             "Job URL": url,
             "Posted Date": j.get("posted", "Within 24 hours"),
-            "Notes": f"Tags: {', '.join(j.get('tags', []))}",
+            "Notes": " | ".join(notes_parts),
         }
         clean_row = {k: row_raw.get(k, "") for k in fieldnames}
         new_rows.append(clean_row)
@@ -372,7 +388,7 @@ def search_naukri(p, target_count: int, track: str, profile: dict, search_cfg: d
                         if not _matches_location(loc, f"{title} {desc} {' '.join(tags)}", loc_terms, allow_remote):
                             continue
 
-                        fit = calculate_fitness(f"{title} {exp} {desc} {' '.join(tags)}", track, profile, search_cfg)
+                        fit = calculate_fitness(f"{title} {exp} {loc} {desc} {' '.join(tags)}", track, profile, search_cfg)
                         if fit >= min_fit:
                             seen_in_session.add(clean_url)
                             results.append({
@@ -618,6 +634,8 @@ def search_indeed(p, target_count: int, track: str, profile: dict, search_cfg: d
         ]
 
     min_fit = int(search_cfg.get("minimum_fitness_score", 50))
+    loc_terms = expand_location_terms(search_cfg.get("target_locations") or profile.get("target_locations"))
+    allow_remote = not search_cfg.get("exclude_remote", False)
     seen_in_session = set()
 
     for is_headless in (True, False):
@@ -657,8 +675,11 @@ def search_indeed(p, target_count: int, track: str, profile: dict, search_cfg: d
                         comp = comp_el.inner_text().strip() if comp_el.count() > 0 else "Employer"
                         loc_el = c.locator("[data-testid='text-location'], .companyLocation").first
                         loc = loc_el.inner_text().strip() if loc_el.count() > 0 else _get_primary_city(profile, search_cfg)
+                        card_text = c.inner_text()
 
-                        fit = calculate_fitness(f"{title} {c.inner_text()}", track, profile, search_cfg)
+                        if not _matches_location(loc, card_text, loc_terms, allow_remote):
+                            continue
+                        fit = calculate_fitness(f"{title} {loc} {card_text}", track, profile, search_cfg)
                         if fit >= min_fit:
                             seen_in_session.add(direct_url)
                             results.append({
@@ -709,6 +730,9 @@ def search_instahyre(p, target_count: int, track: str, profile: dict, search_cfg
         f"https://www.instahyre.com/{sk}-jobs-in-{city_slug}/" for sk in skill_slugs[:3]
     ]
     seen_in_session = set()
+    detail_page = context.new_page()
+    detail_checks = 0
+    max_detail_checks = max(target_count * 4, 15)
 
     for u in candidate_urls:
         if len(results) >= target_count:
@@ -720,7 +744,7 @@ def search_instahyre(p, target_count: int, track: str, profile: dict, search_cfg
                 continue
 
             for a in page.locator("a[href*='/job-']").all():
-                if len(results) >= target_count:
+                if len(results) >= target_count or detail_checks >= max_detail_checks:
                     break
                 try:
                     href = a.get_attribute("href") or ""
@@ -742,7 +766,37 @@ def search_instahyre(p, target_count: int, track: str, profile: dict, search_cfg
                     if not _matches_location(full_text, full_text, loc_terms, allow_remote):
                         continue
 
-                    fit = calculate_fitness(f"{title} {full_text}", track, profile, search_cfg)
+                    card_fit = calculate_fitness(f"{title} {full_text}", track, profile, search_cfg)
+                    if card_fit == 0:
+                        continue
+
+                    # Inspect job detail page to verify actual experience requirement (cards omit "X-Y Years")
+                    detail_text = ""
+                    exp_str = ""
+                    detail_checks += 1
+                    try:
+                        detail_page.goto(direct_url, wait_until="domcontentloaded", timeout=20000)
+                        detail_page.wait_for_timeout(800)
+                        raw_body = detail_page.locator("body").inner_text()
+                        detail_main = raw_body.split("Similar jobs")[0]
+                        if title in detail_main:
+                            detail_main = detail_main[detail_main.index(title):]
+                        detail_text = detail_main[:2500]
+                        exp_m = re.search(r"\b(\d+\s*[-–to]+\s*\d+\s*years?|\d+\+?\s*years?)\b", detail_text[:500], re.I)
+                        if exp_m:
+                            exp_str = exp_m.group(1).strip()
+                        if comp == "Instahyre Employer":
+                            comp_m = re.search(r"(?:^|\n)at\s+([^\n]+)", detail_text[:300])
+                            if comp_m:
+                                comp = comp_m.group(1).strip()
+                    except Exception:
+                        pass
+
+                    combined_text = f"{title} {full_text} {detail_text}"
+                    if detail_text and not _matches_location(detail_text[:500], combined_text, loc_terms, allow_remote):
+                        continue
+
+                    fit = calculate_fitness(combined_text, track, profile, search_cfg)
                     if fit >= min_fit:
                         seen_in_session.add(direct_url)
                         results.append({
@@ -751,7 +805,7 @@ def search_instahyre(p, target_count: int, track: str, profile: dict, search_cfg
                             "role": title,
                             "url": direct_url,
                             "location": _get_primary_city(profile, search_cfg),
-                            "exp": "",
+                            "exp": exp_str,
                             "posted": "Recent",
                             "fitness": f"{fit}% Fit",
                             "tags": profile.get("skills", [])[:3],
@@ -774,6 +828,8 @@ def search_foundit(p, target_count: int, track: str, profile: dict, search_cfg: 
     page = context.new_page()
 
     city_q = urllib.parse.quote(_get_primary_city(profile, search_cfg))
+    loc_terms = expand_location_terms(search_cfg.get("target_locations") or profile.get("target_locations"))
+    allow_remote = not search_cfg.get("exclude_remote", False)
     min_fit = int(search_cfg.get("minimum_fitness_score", 50))
     seen_in_session = set()
 
@@ -804,6 +860,8 @@ def search_foundit(p, target_count: int, track: str, profile: dict, search_cfg: 
                     comp = (comp_img.get_attribute("alt") or "").strip() if comp_img.count() > 0 else "Foundit Employer"
                     txt = c.inner_text()
                     if not title:
+                        continue
+                    if not _matches_location(txt, txt, loc_terms, allow_remote):
                         continue
                     fit = calculate_fitness(f"{title} {txt}", track, profile, search_cfg)
                     if fit >= min_fit:
@@ -880,9 +938,11 @@ def search_cutshort_or_wellfound(platform_name: str, p, target_count: int, track
                         comp = comp_obj.get("name", "Cutshort Startup") if isinstance(comp_obj, dict) else str(comp_obj or "Cutshort Startup")
                         locs = ", ".join(rj.get("locations", [])) if isinstance(rj.get("locations"), list) else str(rj.get("location", ""))
                         skills = rj.get("skills") or []
+                        if not allow_remote and (rj.get("isRemote") or rj.get("remote") or rj.get("workFromHome")):
+                            continue
                         if not _matches_location(locs, f"{title} {locs}", loc_terms, allow_remote):
                             continue
-                        fit = calculate_fitness(f"{title} {' '.join(map(str, skills))}", track, profile, search_cfg)
+                        fit = calculate_fitness(f"{title} {locs} {' '.join(map(str, skills))}", track, profile, search_cfg)
                         if fit >= min_fit:
                             seen_in_session.add(direct_url)
                             results.append({
@@ -900,6 +960,7 @@ def search_cutshort_or_wellfound(platform_name: str, p, target_count: int, track
                 print(f"[!] Warning during Cutshort search: {e}")
     else:
         role_slugs = ["software-engineer", "backend-engineer"] if track != "testing" else ["qa-engineer", "sdet"]
+        max_age_days = max(1, int(search_cfg.get("max_job_age_days", 4)))
         for r_slug in role_slugs:
             if len(results) >= target_count:
                 break
@@ -918,17 +979,41 @@ def search_cutshort_or_wellfound(platform_name: str, p, target_count: int, track
                         title = a.inner_text().strip().split("\n")[0]
                         if len(title) < 4:
                             continue
-                        fit = calculate_fitness(title, track, profile, search_cfg)
+                        row = a.locator("xpath=ancestor::div[count(.//a[contains(@href,'/jobs/')]) = 1 and count(.//a[contains(@href,'/company/')]) = 0][last()]")
+                        if row.count() == 0:
+                            row = a.locator("xpath=ancestor::div[string-length(normalize-space(.)) > 20][1]")
+                        card_text = row.first.inner_text().strip() if row.count() > 0 else title
+
+                        if not _matches_location(card_text, card_text, loc_terms, allow_remote):
+                            continue
+                        posted_m = re.search(r"\b(\d+\s+(?:day|week|month|year)s?\s+ago|today|yesterday)\b", card_text, re.I)
+                        posted_str = posted_m.group(1) if posted_m else "Recent"
+                        if posted_m and not _is_within_max_age(posted_str, max_age_days):
+                            continue
+
+                        exp_m = re.search(r"\b(\d+(?:\s*[-–to]+\s*\d+)?\+?\s*(?:years?|yrs?)(?:\s+of\s+exp)?)\b", card_text, re.I)
+                        exp_str = exp_m.group(1).strip() if exp_m else ""
+
+                        fit = calculate_fitness(f"{title} {card_text}", track, profile, search_cfg)
                         if fit >= min_fit:
+                            comp_name = "Wellfound Startup"
+                            try:
+                                startup_card = a.locator("xpath=ancestor::div[.//a[contains(@href,'/company/')] or @data-test='StartupResult'][1]")
+                                if startup_card.count() > 0:
+                                    comp_el = startup_card.first.locator("a[href*='/company/'] h2, a[href*='/company/']").first
+                                    if comp_el.count() > 0 and comp_el.inner_text().strip():
+                                        comp_name = comp_el.inner_text().strip().splitlines()[0]
+                            except Exception:
+                                pass
                             seen_in_session.add(direct_url)
                             results.append({
                                 "platform": "Wellfound",
-                                "company": "Wellfound Startup",
+                                "company": comp_name,
                                 "role": title,
                                 "url": direct_url,
                                 "location": _get_primary_city(profile, search_cfg),
-                                "exp": "",
-                                "posted": "Recent",
+                                "exp": exp_str,
+                                "posted": posted_str,
                                 "fitness": f"{fit}% Fit",
                                 "tags": [],
                             })
@@ -991,11 +1076,29 @@ def run_multi_search(
                 except Exception as e:
                     print(f"[!] Error querying {label}: {e}")
 
+    target_entries = load_target_companies()
+    highlighted_hits = []
+    for job in combined:
+        m = match_target_company(job.get("company", ""), target_entries)
+        job["is_target_company"] = bool(m)
+        job["target_company_match"] = m["matched_name"] if m else ""
+        if m:
+            highlighted_hits.append(job)
+
     out_file = BASE_DIR / "multi_platform_search.json"
     with open(out_file, "w", encoding="utf-8") as f:
         json.dump(combined, f, indent=2)
 
     print(f"\n[+] Search complete: {len(combined)} total qualifying jobs found.")
+    if highlighted_hits:
+        print(f"\n{'*'*60}")
+        print(f" [★] HIGHLIGHTED DELHI NCR QA LIST MATCHES ({len(highlighted_hits)} job(s))")
+        print(f"{'*'*60}")
+        for hj in highlighted_hits:
+            print(
+                f"  ★ {hj.get('company')} [List: {hj.get('target_company_match')}] — "
+                f"{hj.get('role')} ({hj.get('platform')}, {hj.get('location')}) -> {hj.get('url')}"
+            )
     new_synced = sync_to_tracker(combined)
     print(f"[+] Synced {new_synced} newly discovered job(s) into job_tracker.csv.")
     return combined

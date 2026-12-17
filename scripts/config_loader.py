@@ -98,9 +98,9 @@ DEFAULT_PIPELINE_CONFIG = {
     },
     "search": {
         "max_job_age_days": 1,
-        "exclude_remote": False,
-        "work_models": ["On-site", "Hybrid", "Remote"],
-        "target_locations": ["Delhi-NCR", "Bangalore", "Remote"],
+        "exclude_remote": True,
+        "work_models": ["On-site", "Hybrid"],
+        "target_locations": ["Delhi-NCR", "Bangalore"],
         "min_experience_years": 0,
         "max_experience_years": 3,
         "minimum_fitness_score": 50,
@@ -183,6 +183,42 @@ DEFAULT_PIPELINE_CONFIG = {
                 "If you're open to it, I'd really appreciate any insights on the team or a referral if my background fits.\n"
                 "Job link: {job_url}\n\n"
                 "Thanks,\n{candidate_name}"
+            ),
+        },
+    },
+    "email_outreach": {
+        "enabled": False,
+        "mode": "review",
+        "target_categories": ["HR", "Hiring Manager", "Employee", "Company Contact"],
+        "max_emails_per_run": 10,
+        "delay_between_emails_seconds": 4,
+        "attach_resume": True,
+        "templates": {
+            "hr_email_subject": "Application for {job_role} at {company} — {candidate_name}",
+            "hr_email_body": (
+                "Hi {contact_first_name},\n\n"
+                "Hope you're doing well! I noticed the {job_role} opening at {company} and wanted to reach out directly.\n\n"
+                "I have {experience_years} years of experience working with {skills} and have attached my resume for your review.\n"
+                "Job link: {job_url}\n\n"
+                "I would be grateful for an opportunity to connect or discuss how I can contribute to {company}.\n\n"
+                "Best regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}"
+            ),
+            "employee_email_subject": "Quick inquiry / referral for {job_role} at {company}",
+            "employee_email_body": (
+                "Hi {contact_first_name},\n\n"
+                "Hope you're doing well! I came across the {job_role} opening at {company} and noticed you are part of the team.\n\n"
+                "I bring {experience_years} years of experience in {skills} and have attached my resume. "
+                "If my background aligns, I would truly appreciate any team insights or a referral.\n"
+                "Job link: {job_url}\n\n"
+                "Thanks,\n{candidate_name}\n{candidate_phone} | {candidate_email}"
+            ),
+            "company_email_subject": "Application for {job_role} at {company} — {candidate_name}",
+            "company_email_body": (
+                "Hello {company} Hiring Team,\n\n"
+                "I am writing to express my interest in the {job_role} position at {company}.\n\n"
+                "I have {experience_years} years of experience in {skills} and have attached my resume for your consideration.\n"
+                "Job link: {job_url}\n\n"
+                "Best regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}"
             ),
         },
     },

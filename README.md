@@ -215,7 +215,7 @@ python scripts/morning_pipeline.py
 
 # Override track or mode via CLI
 python scripts/morning_pipeline.py --track swe --mode auto
-python scripts/morning_pipeline.py --track testing --mode review
+python scripts/morning_pipeline.py --track testing --mode auto
 python scripts/morning_pipeline.py --track all --mode auto
 ```
 
@@ -270,10 +270,10 @@ python scripts/contact_extractor.py --job-id LIN-123456-1
 **F. LinkedIn Connection & Message Outreach (`linkedin_outreach.py`):**
 ```bash
 # Review mode (saves screenshots in applications/outreach/ without sending)
-python scripts/linkedin_outreach.py --mode review --action all
+python scripts/linkedin_outreach.py --mode review --action all --limit 10 --visible
 
 # Auto mode: send connection requests with personalized notes to HR contacts
-python scripts/linkedin_outreach.py --mode auto --action connect --category hr --limit 5
+python scripts/linkedin_outreach.py --mode auto --action connect --category hr --limit 10
 
 # Auto mode: send follow-up message template to 1st-degree connections
 python scripts/linkedin_outreach.py --mode auto --action message --company "Acme Corp"

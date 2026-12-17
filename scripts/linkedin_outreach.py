@@ -151,6 +151,16 @@ def _enrich_missing_job_info(rows: list[dict]) -> None:
                 row["Job URL"] = comp_to_job[comp_l]["url"]
 
 
+def _is_known_first_degree(contact: dict) -> bool:
+    deg = (contact.get("Connection Degree") or "").strip().lower()
+    return deg == "1st"
+
+
+def _is_known_non_first_degree(contact: dict) -> bool:
+    deg = (contact.get("Connection Degree") or "").strip().lower()
+    return deg.startswith(("2nd", "3rd"))
+
+
 def _matches_category_filter(contact_cat: str, category_filter: str, allowed_categories: list[str]) -> bool:
     cat_l = (contact_cat or "").strip().lower()
     if category_filter == "hr":
@@ -351,12 +361,13 @@ def run_outreach(
         if not _matches_category_filter(row.get("Contact Category", ""), category, allowed_cats):
             continue
 
-        status = (row.get("Outreach Status") or "").strip()
-        if action == "connect" and status in ("Connection Sent", "Already Pending", "Connected", "Message Sent"):
+        status_l = (row.get("Outreach Status") or "").strip().lower()
+        has_li_done = any(tok in status_l for tok in ("connection sent", "already pending", "message sent"))
+        if action == "connect" and (has_li_done or "connected" in status_l):
             continue
-        if action == "message" and status == "Message Sent":
+        if action == "message" and "message sent" in status_l:
             continue
-        if action == "all" and status in ("Connection Sent", "Already Pending", "Message Sent"):
+        if action == "all" and has_li_done:
             continue
         candidates.append((idx, row))
 
@@ -391,12 +402,40 @@ def run_outreach(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
             viewport={"width": 1280, "height": 800},
         )
+        context.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+            window.chrome = { runtime: {} };
+            Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+            Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+        """)
         page = context.new_page()
 
+        connect_attempts = 0
+        message_attempts = 0
+        session_blocked = False
+
         for n_idx, (row_idx, contact) in enumerate(candidates, 1):
-            if stats["connected"] >= max_connect and stats["messaged"] >= max_messages:
+            if action == "connect" and connect_attempts >= max_connect:
+                print("[i] Reached configured connection cap for this run.")
+                break
+            if action == "message" and message_attempts >= max_messages:
+                print("[i] Reached configured message cap for this run.")
+                break
+            if action == "all" and connect_attempts >= max_connect and message_attempts >= max_messages:
                 print("[i] Reached configured per-run outreach caps.")
                 break
+
+            if action == "all" and connect_attempts >= max_connect:
+                if not any(_is_known_first_degree(c) for _, c in candidates[n_idx - 1 :]):
+                    print("[i] Reached connection cap and no remaining 1st-degree contacts to message.")
+                    break
+                if not _is_known_first_degree(contact):
+                    stats["skipped"] += 1
+                    continue
+
+            if action == "message" and _is_known_non_first_degree(contact):
+                stats["skipped"] += 1
+                continue
 
             li_url = contact["LinkedIn URL"].strip()
             comp_name = contact.get("Company", "Company")
@@ -412,8 +451,10 @@ def run_outreach(
                 stats["failed"] += 1
                 continue
 
-            if any(tok in page.url.lower() for tok in ["/login", "/authwall", "/checkpoint"]):
-                print("[!] LinkedIn session expired / verification required. Run: python scripts/setup_auth.py --platform linkedin")
+            cur_url_l = page.url.lower()
+            if any(tok in cur_url_l for tok in ["/login", "/authwall", "/checkpoint"]):
+                session_blocked = True
+                print(f"[!] LinkedIn stopped session ({page.url}). Re-authenticate: python scripts/setup_auth.py --platform linkedin")
                 break
 
             main_text = page.locator("main").first.inner_text() if page.locator("main").count() > 0 else ""
@@ -428,7 +469,7 @@ def run_outreach(
             used_msg = ""
 
             if is_first_degree and action in ("message", "all"):
-                if stats["messaged"] >= max_messages:
+                if message_attempts >= max_messages:
                     print("    [i] Reached message cap for this run; skipping.")
                     stats["skipped"] += 1
                     continue
@@ -437,8 +478,10 @@ def run_outreach(
                 new_status = _send_linkedin_message(page, contact, used_msg, eff_mode)
                 if new_status == "Message Sent":
                     stats["messaged"] += 1
+                    message_attempts += 1
                 elif new_status == "Message Previewed":
                     stats["previewed"] += 1
+                    message_attempts += 1
                 else:
                     stats["failed"] += 1
             elif is_first_degree and action == "connect":
@@ -450,7 +493,7 @@ def run_outreach(
                 stats["skipped"] += 1
                 continue
             else:
-                if stats["connected"] >= max_connect:
+                if connect_attempts >= max_connect:
                     print("    [i] Reached connection cap for this run; skipping.")
                     stats["skipped"] += 1
                     continue
@@ -459,15 +502,22 @@ def run_outreach(
                 new_status = _send_linkedin_connection(page, contact, used_msg, send_note, eff_mode)
                 if new_status == "Connection Sent":
                     stats["connected"] += 1
+                    connect_attempts += 1
                 elif new_status == "Connection Previewed":
                     stats["previewed"] += 1
+                    connect_attempts += 1
                 elif new_status == "Already Pending":
                     stats["skipped"] += 1
                 else:
                     stats["failed"] += 1
 
             if new_status:
-                rows[row_idx]["Outreach Status"] = new_status
+                prev_st = (rows[row_idx].get("Outreach Status") or "").strip()
+                prev_notes = (rows[row_idx].get("Notes") or "").strip()
+                if "email sent" in (prev_st + " " + prev_notes).lower() and "email sent" not in new_status.lower() and new_status in ("Connection Sent", "Message Sent", "Already Pending", "Connected"):
+                    rows[row_idx]["Outreach Status"] = f"{new_status} + Email Sent"
+                else:
+                    rows[row_idx]["Outreach Status"] = new_status
                 rows[row_idx]["Last Action Date"] = today_str
                 if used_msg:
                     rows[row_idx]["Message Used"] = used_msg
@@ -477,6 +527,11 @@ def run_outreach(
 
             time.sleep(delay_sec)
 
+        if not session_blocked:
+            try:
+                context.storage_state(path=str(session_file))
+            except Exception:
+                pass
         browser.close()
 
     print(
